@@ -1,0 +1,196 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as XLSX from 'xlsx';
+import { parseMasterDatabaseWorkbook } from './databaseParser';
+import { parseSalaryReportWorkbook } from './salaryReportParser';
+import { extractPeriodFromRowsAndFilename, normalizeNik } from './schemaDetector';
+
+test('normalizeNik trims whitespace and strips trailing .0 decimals', () => {
+  assert.equal(normalizeNik(' 10045.0 '), '10045');
+  assert.equal(normalizeNik('djs1002'), 'DJS1002');
+  assert.equal(normalizeNik(202601), '202601');
+});
+
+test('extractPeriodFromRowsAndFilename parses Indonesian cut-off range and filename fallback', () => {
+  const fromHeader = extractPeriodFromRowsAndFilename(
+    [
+      ['PT DINITO JAYA SAKTI'],
+      ['SALARY REPORT'],
+      ['Period : 21 Oktober 2026 - 20 November 2026'],
+    ],
+    'SALARY REPORT_TEMP.xlsx'
+  );
+  assert.equal(fromHeader.periodKey, '2026-11');
+  assert.equal(fromHeader.periodLabel, 'November 2026');
+
+  const fromFilename = extractPeriodFromRowsAndFilename(
+    [['No header date']],
+    'SALARY REPORT_03. MARET 2026.xlsx'
+  );
+  assert.equal(fromFilename.periodKey, '2026-03');
+  assert.equal(fromFilename.month, 3);
+});
+
+test('parseMasterDatabaseWorkbook handles shifted header rows, sub-headers, completeness score, and RESIGNED sheet', () => {
+  const wb = XLSX.utils.book_new();
+  const activeAoa = [
+    ['PT DINITO JAYA SAKTI - KAPUK PLANT'],
+    ['DATABASE KARYAWAN MASTER 2026'],
+    [],
+    [
+      'Employee code', 'Name', 'Gender', 'Education', 'Marital status', 'NPWP',
+      'BPJS KESEHATAN', 'BPJS Ketenagakerjaan', 'Emergency Contact', 'Department',
+      'Job Classification', 'Job position', 'Join date', 'Employment status',
+      'Contract', '', 'Bank Info', '', '',
+    ],
+    [
+      '', '', '', '', '', '', '', '', '', '', '', '', '', '',
+      'Effective date', 'Deadline date', 'Bank', 'Account Number', 'Bank account holder',
+    ],
+    [
+      '1001.0', 'Andi Wijaya', 'L', 'SMA/SMK', 'Menikah', '92.111.222.4-034.000',
+      '0002100011122', '2104001122', '081299887766', 'Produksi',
+      'DIRECT LABOUR', 'Operator Produksi', '2024-01-15', 'PKWT',
+      '2026-01-01', '2026-12-25', 'BCA', '5270112233.0', 'Andi Wijaya',
+    ],
+    [
+      '1002.0', 'Siti Rahayu', 'P', '', 'Belum Menikah', '',
+      '0002100099988', '', '', 'QC / QA',
+      'INDIRECT', 'QC Inspector', '2025-05-01', 'PKWT',
+      '2025-05-01', '2026-11-30', 'BCA', '5270445566', 'Siti Rahayu',
+    ],
+  ];
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(activeAoa), 'DATA KARYAWAN');
+
+  const resignedAoa = [
+    ['Employee code', 'Name', 'Department', 'Job position', 'Join date', 'Last Date', 'Reason'],
+    ['0901', 'Dedi Mulyadi', 'Injection', 'Operator', '2025-02-01', '2026-06-15', 'Mengundurkan Diri'],
+  ];
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(resignedAoa), 'RESIGNED');
+
+  const parsed = parseMasterDatabaseWorkbook(wb, 'Data Karyawan_2026.xlsx', new Date('2026-12-09'));
+  assert.equal(parsed.activeEmployees.length, 2);
+  assert.equal(parsed.resignedEmployees.length, 1);
+
+  const andi = parsed.activeEmployees[0];
+  assert.equal(andi.employeeCode, '1001');
+  assert.equal(andi.accountNumber, '5270112233');
+  assert.equal(andi.completenessScore, 100);
+  assert.equal(andi.contractDeadlineDate, '2026-12-25');
+
+  const siti = parsed.activeEmployees[1];
+  assert.equal(siti.completenessScore < 60, true);
+  assert.equal(siti.missingFields.includes('NPWP'), true);
+  assert.equal(siti.missingFields.includes('Pendidikan'), true);
+});
+
+test('parseSalaryReportWorkbook parses dual-table PAYROLL, Overall Cost variance, FAT sub-table, ABSENSI, LEMBUR, REVISI, BORONGAN, RESIGN', () => {
+  const wb = XLSX.utils.book_new();
+
+  // PAYROLL sheet with HR Table, TOTAL, Overall Cost block, and Hitung di FAT sub-table
+  const payrollAoa = [
+    ['PT DINITO JAYA SAKTI'],
+    ['Period : 21 Oktober 2026 - 20 November 2026'],
+    [
+      'No', 'Employee ID', 'Name', 'Department', 'Job Position', 'Job Classification',
+      'Employment Status', 'Basic Salary', 'Insentif', 'Overtime', 'Revisi',
+      'BPJS Kesehatan Perusahaan (4%)', 'JHT Perusahaan (3,7%)', 'JKK (0,89%)', 'JKM(0,3%)',
+      'Gross Salary', 'Potongan Kehadiran', 'Potongan Barang Hilang / Rusak',
+      'BPJS Kesehatan Karyawan (1%)', 'JHT Pekerja (2%)', 'PPh21', 'Total Deduction',
+      'Take Home Pay', 'Account Number',
+    ],
+    [
+      1, '1001.0', 'Andi Wijaya', 'Produksi', 'Operator', 'DIRECT LABOUR',
+      'PKWT', 5400000, 250000, 500000, 0,
+      216000, 199800, 48060, 16200,
+      6630060, 0, 50000,
+      54000, 108000, 0, 212000,
+      5938000, '5270112233',
+    ],
+    [
+      2, '1002', 'Siti Rahayu', 'QC / QA', 'QC Inspector', 'INDIRECT',
+      'PKWT', 5800000, 300000, 200000, 0,
+      232000, 214600, 51620, 17400,
+      6815620, 100000, 0,
+      58000, 116000, 50000, 324000,
+      5976000, '5270445566',
+    ],
+    ['TOTAL', '', '', '', '', '', '', 11200000, 550000, 700000, 0, 448000, 414400, 99680, 33600, 13445680],
+    [],
+    ['Overall Cost'],
+    ['DIRECT LABOUR', 6730060], // Deliberate +100,000 variance
+    ['INDIRECT LABOUR', 6815620],
+    [],
+    ['Hitung di FAT'],
+    ['No', 'Employee ID', 'Name', 'Department', 'Job Position', 'Salary Scheme', 'Employment Status'],
+    [1, '2001', 'Bambang FAT', 'Produksi', 'Supervisor', 'Hitung di FAT', 'PERMANENT'],
+  ];
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(payrollAoa), 'PAYROLL');
+
+  // ABSENSI sheet stopping before TOTAL & RATA-RATA
+  const absensiAoa = [
+    [
+      'NIK', 'NAMA KARYAWAN', 'KATEGORI', 'GRUP', 'DEPARTMENT', 'STATUS',
+      '21', '22', 'Shift 1', 'Shift 2', 'Shift 3', '½ Hari (D)', 'Actual Hari Kerja',
+      'OFF', 'LHB', 'Cuti (CT)', 'Sakit Dokter (SD)', 'Kecelakaan Kerja (KK)',
+      'Sakit (S)', 'Izin (I)', 'Alpa (A)', 'Target Hari Kerja', '% Kehadiran', 'Total Hari Potongan',
+    ],
+    [
+      '1001', 'Andi Wijaya', 'DIRECT LABOUR', 'A', 'Produksi', 'PKWT',
+      'S1', 'S1', 12, 6, 3, 0, 21, 8, 0, 0, 0, 1, 0, 0, 1, 22, 0.9545, 1,
+    ],
+    ['TOTAL & RATA-RATA', '', '', '', '', '', '', '', 12, 6, 3, 0, 21],
+  ];
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(absensiAoa), 'ABSENSI');
+
+  // LEMBUR sheet ignoring trailing "Hitung di FAT" note in NIK column
+  const lemburAoa = [
+    [
+      'NIK', 'Nama', 'Status', 'Gaji Pokok', 'Department', 'Job Position',
+      'Overtime Description', 'Tanggal In', 'Jam IN', 'Tanggal Out', 'Jam Out',
+      'Jumlah Jam -dengan Istirahat-', 'Jumlah Jam -tanpa Istirahat-', 'Jenis Lembur',
+      'Jumlah Jam Dibayar', 'UPAH LEMBUR',
+    ],
+    [
+      '1001', 'Andi Wijaya', 'PKWT', 5400000, 'Produksi', 'Operator',
+      'Perbaikan mesin injection & ganti mould', '2026-11-10', '16:30', '2026-11-10', '20:30',
+      4, 3, 'Hari Kerja', 5.5, 171676,
+    ],
+    [
+      '2001', 'Bambang FAT', 'PERMANENT', 0, 'Produksi', 'Supervisor',
+      'Pengawasan shift malam', '2026-11-11', '17:00', '2026-11-11', '19:00',
+      2, 2, 'Hari Kerja', 3.5, 0,
+    ],
+    ['Hitung di FAT', '', '', '', '', '', '', '', '', '', '', '', '', '', '', ''],
+  ];
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(lemburAoa), 'LEMBUR');
+
+  // BORONGAN PRODUKSI horizontal worker layout
+  const boronganAoa = [
+    ['TGL', 'Supriyadi', 'Tarsono', 'TOTAL'],
+    ['2026-11-01', 150000, 140000, 290000],
+    ['2026-11-02', 160000, 0, 160000],
+    ['TOTAL', 310000, 140000, 450000],
+  ];
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(boronganAoa), 'BORONGAN PRODUKSI');
+
+  const parsed = parseSalaryReportWorkbook(wb, 'SALARY REPORT_11. NOVEMBER 2026.xlsx');
+  assert.equal(parsed.periodKey, '2026-11');
+  assert.equal(parsed.payrollRecords.length, 3);
+  assert.equal(parsed.payrollRecords.filter((p) => p.sourceType === 'HR_CALCULATED').length, 2);
+  assert.equal(parsed.payrollRecords.filter((p) => p.sourceType === 'FAT_CALCULATED').length, 1);
+  assert.equal(parsed.overallCost.varianceDirect, 100000);
+  assert.equal(parsed.overallCost.varianceTotal, 100000);
+
+  assert.equal(parsed.attendanceRecords.length, 1);
+  assert.equal(parsed.attendanceRecords[0].attendancePct, 95.45);
+  assert.equal(parsed.attendanceRecords[0].kkDays, 1);
+
+  assert.equal(parsed.overtimeRecords.length, 2);
+  assert.equal(parsed.overtimeRecords[0].isMultiplierCompliant, true);
+  assert.equal(parsed.overtimeRecords[1].isFatZeroWage, true);
+
+  assert.equal(parsed.boronganProduksi.length, 2);
+  assert.equal(parsed.boronganProduksi[0].totalAmount, 310000);
+  assert.equal(parsed.boronganProduksi[0].activeDays, 2);
+});

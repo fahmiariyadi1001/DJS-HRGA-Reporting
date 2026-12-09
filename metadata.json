@@ -1,0 +1,6 @@
+{
+  "name": "DJS HRGA Intelligence — Annual Reporting & Workforce Command Center",
+  "description": "Aplikasi analitik HRGA tahunan, rekonsiliasi payroll & absensi, audit data karyawan, dan pelaporan eksekutif untuk PT Dinito Jaya Sakti (Kapuk Plant).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
