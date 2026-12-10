@@ -265,8 +265,17 @@ export const ExecutiveOverviewTab: React.FC<ExecutiveOverviewTabProps> = ({
                 Struktur Beban Payroll Bulanan vs Tren Lembur (IDR)
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                Komponen Gaji Pokok, Insentif, Lembur, dan BPJS Perusahaan (Rata-rata Gapok HR Non-FAT:{' '}
-                <span className="font-mono font-semibold text-slate-700">{formatIdr(kpis.avgHrBasicSalary)}</span>)
+                Komponen Gaji Pokok, Insentif, Lembur, dan BPJS Perusahaan · Rata-rata Gapok HR Non-FAT:{' '}
+                <span className="font-mono font-semibold text-slate-700">{formatIdr(kpis.avgHrBasicSalary)}</span>
+              </p>
+              <p className="text-xs text-blue-800 mt-1 font-medium tabular-nums">
+                Rekonsiliasi Lembur (PAYROLL ↔ LEMBUR): Total Biaya{' '}
+                <span className="font-mono font-semibold">{formatIdr(kpis.totalOvertimeCost)}</span> ·{' '}
+                <span className="font-mono font-semibold">{formatNumber(kpis.totalOvertimeHoursPaid, 1)} jam</span>{' '}
+                dibayar
+                {kpis.overtimeReconciledCount > 0
+                  ? ` (${kpis.overtimeReconciledCount} baris otomatis dilengkapi dari sheet LEMBUR)`
+                  : ''}
               </p>
             </div>
           </div>

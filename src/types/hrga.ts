@@ -239,6 +239,7 @@ export interface MonthlyReportDataset {
   resignRecords: MonthlyResignRecord[];
   extraSheets: GenericExtraSheet[];
   parseLogs: SheetParseLog[];
+  isCorrectionImport?: boolean;
 }
 
 export interface MasterDatabaseDataset {
@@ -382,6 +383,7 @@ export interface AnalyticsSnapshot {
     totalBoronganPayout: number;
     totalRevisionAmount: number;
     totalRevisionCount: number;
+    overtimeReconciledCount: number;
   };
   monthlySeries: MonthlyAggregatePoint[];
   departmentBreakdown: Array<{

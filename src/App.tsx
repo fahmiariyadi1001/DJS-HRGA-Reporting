@@ -8,9 +8,12 @@ import {
   FileBarChart2,
   FolderOpen,
   Download,
+  Upload,
   Printer,
   Menu,
   X,
+  CheckCircle2,
+  AlertTriangle,
 } from 'lucide-react';
 import type {
   GlobalFilterState,
@@ -20,6 +23,10 @@ import type {
 } from './types/hrga';
 import { parseMasterDatabaseFile } from './parsers/databaseParser';
 import { parseSalaryReportFile } from './parsers/salaryReportParser';
+import {
+  parseMasterCorrectionFile,
+  type MasterCorrectionSummary,
+} from './parsers/masterCorrectionImporter';
 import {
   extractMasterCatalogs,
   resolveDepartmentSSoT,
@@ -89,6 +96,8 @@ export default function App() {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [selectedEmployeeNik, setSelectedEmployeeNik] = useState<string | null>(null);
   const [reportVersion, setReportVersion] = useState(0);
+  const [correctionSummary, setCorrectionSummary] = useState<MasterCorrectionSummary | null>(null);
+  const correctionInputRef = React.useRef<HTMLInputElement>(null);
 
   // Hydrate persisted IndexedDB session (or ?autostart=1 for instant demo)
   useEffect(() => {
@@ -186,8 +195,32 @@ export default function App() {
     }
   };
 
+  const handleImportCorrectionExcel = async (file: File) => {
+    setIsParsing(true);
+    setParseError(null);
+    setCorrectionSummary(null);
+    try {
+      const result = await parseMasterCorrectionFile(file, masterDb, monthlyReports);
+      if (result.masterDb) {
+        setMasterDb(result.masterDb);
+      }
+      setMonthlyReports(result.monthlyReports);
+      setIsSimulationData(false);
+      setInDashboard(true);
+      setCorrectionSummary(result.summary);
+      setReportVersion((v) => v + 1);
+    } catch (err) {
+      setParseError(
+        err instanceof Error ? err.message : 'Gagal membaca file Koreksi Master Excel.'
+      );
+    } finally {
+      setIsParsing(false);
+    }
+  };
+
   const handleLoadSimulation = () => {
     setParseError(null);
+    setCorrectionSummary(null);
     const sim = generateDjsKapukSimulationData();
     setMasterDb(sim.masterDb);
     setMonthlyReports(sim.monthlyReports);
@@ -464,6 +497,17 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <input
+              ref={correctionInputRef}
+              type="file"
+              accept=".xlsx,.xls,.xlsm"
+              className="hidden"
+              onChange={async (e) => {
+                const f = e.target.files?.[0];
+                if (f) await handleImportCorrectionExcel(f);
+                e.target.value = '';
+              }}
+            />
             <button
               type="button"
               onClick={() => setFileDrawerOpen(true)}
@@ -474,7 +518,17 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => exportConsolidatedMasterExcel(analytics, masterDb)}
+              disabled={isParsing}
+              onClick={() => correctionInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-blue-800 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-md transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">Import Koreksi Excel</span>
+              <span className="md:hidden">Koreksi</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => exportConsolidatedMasterExcel(analytics, masterDb, monthlyReports, nikAliases)}
               className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-md transition-colors whitespace-nowrap cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
@@ -502,6 +556,50 @@ export default function App() {
 
         {/* Active Tab Viewport */}
         <main className="flex-1 p-4 lg:p-6 max-w-[1600px] w-full mx-auto no-print">
+          {correctionSummary && (
+            <div
+              role="status"
+              className="mb-5 px-4 py-3 bg-emerald-50 border border-emerald-200 rounded-lg flex items-start justify-between gap-3 text-xs text-emerald-950"
+            >
+              <div className="flex items-start gap-2.5 min-w-0">
+                <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                <div className="min-w-0">
+                  <p className="font-semibold text-emerald-900">{correctionSummary.message}</p>
+                  <p className="text-[11px] text-emerald-700 mt-0.5">
+                    File: {correctionSummary.fileName} · Sheet diterapkan: {correctionSummary.sheetsDetected.join(', ')} · Tersimpan otomatis di IndexedDB.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCorrectionSummary(null)}
+                aria-label="Tutup notifikasi koreksi Excel"
+                className="p-1 text-emerald-700 hover:text-emerald-950 hover:bg-emerald-100 rounded cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+
+          {parseError && (
+            <div
+              role="alert"
+              className="mb-5 px-4 py-3 bg-red-50 border border-red-200 rounded-lg flex items-start justify-between gap-3 text-xs text-red-900"
+            >
+              <div className="flex items-start gap-2.5 min-w-0">
+                <AlertTriangle className="w-4 h-4 text-red-700 shrink-0 mt-0.5" />
+                <p className="font-medium">{parseError}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setParseError(null)}
+                aria-label="Tutup pesan kesalahan"
+                className="p-1 text-red-700 hover:text-red-950 hover:bg-red-100 rounded cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
           {activeTab === 'overview' && (
             <ExecutiveOverviewTab
               analytics={analytics}
@@ -561,6 +659,7 @@ export default function App() {
         isParsing={isParsing}
         onUploadMaster={handleUploadMaster}
         onUploadMonthlyFiles={handleUploadMonthlyFiles}
+        onImportCorrectionExcel={handleImportCorrectionExcel}
         onRemoveMonthlyReport={handleRemoveMonthlyReport}
         onLoadSimulation={handleLoadSimulation}
         onResetSession={handleResetSession}

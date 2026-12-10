@@ -290,3 +290,99 @@ test('resolveDepartmentSSoT and resolveEmploymentStatusSSoT enforce Master DB as
   assert.equal(resolveEmploymentStatusSSoT('PKHL', undefined, validStatuses), UNREGISTERED_DB_LABEL);
 });
 
+test('parseSalaryReportWorkbook disambiguates 2-row PAYROLL Overtime header (col P Rupiah vs col AR Overtime Rate) and excludes LEMBUR summary rows', () => {
+  const wb = XLSX.utils.book_new();
+
+  // Mimic real DJS Kapuk PAYROLL sheet:
+  // Row 6 (index 5) has merged group header "Overtime" above "Overtime Rate" & "Overtime Duration" (far right),
+  // while Row 7 (index 6) has the actual Rupiah "Overtime" column right between "Insentif" and "Revisi" / "Gross Salary".
+  const payrollAoa = [
+    ['PT DINITO JAYA SAKTI'],
+    ['SALARY REPORT'],
+    ['Period : 21 September 2026 - 20 Oktober 2026'],
+    [],
+    [],
+    [
+      'No', 'Employee ID', 'Name', 'Department', 'Job Position', 'Job Classification',
+      'Employment Status', 'Income', '', '', '', 'BPJS Perusahaan', '', '', '',
+      'Gross Salary', 'Deduction', '', 'Take Home Pay', 'Account Number', 'Overtime', '',
+    ],
+    [
+      '', '', '', '', '', '',
+      '', 'Basic Salary', 'Insentif', 'Overtime', 'Revisi', 'BPJS Kesehatan Perusahaan (4%)', 'JHT Perusahaan (3,7%)', 'JKK (0,89%)', 'JKM(0,3%)',
+      '', 'Potongan Kehadiran', 'Total Deduction', '', '', 'Overtime Rate', 'Overtime Duration',
+    ],
+    [
+      1, '1001', 'Andi Wijaya', 'PRODUKSI', 'Operator', 'DIRECT LABOUR',
+      'PKWT', 5400000, 200000, 1450000, 0, 216000, 199800, 48060, 16200,
+      7530060, 0, 162000, 6888000, '5270112233', 31214, 46.5,
+    ],
+    [
+      // Employee 2 has Overtime = 0 in PAYROLL, should auto-fallback from LEMBUR sheet!
+      2, '1002', 'Budi Santoso', 'MPC', 'Operator Gudang', 'DIRECT LABOUR',
+      'PKWT', 5200000, 150000, 0, 0, 208000, 192400, 46280, 15600,
+      5812280, 0, 156000, 5194000, '5270998877', 30058, 0,
+    ],
+    ['TOTAL', '', '', '', '', '', '', 10600000, 350000, 1450000, 0, 424000, 392200, 94340, 31800, 13342340, 0, 318000, 12082000],
+  ];
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(payrollAoa), 'PAYROLL');
+
+  // LEMBUR sheet with summary/footer rows containing "Total", "Grand Total", "Jumlah", "Rata-rata", "Prepared by", "Jakarta, ..."
+  // in middle columns while NO and NIK are blank, plus blank/NaN NIK & Nama rows.
+  const lemburAoa = [
+    [
+      'NO', 'NIK', 'Nama', 'Status', 'Gaji Pokok', 'Department', 'Job Position',
+      'Overtime Description', 'Tanggal In', 'Jam IN', 'Tanggal Out', 'Jam Out',
+      'Jumlah Jam -dengan Istirahat-', 'Jumlah Jam -tanpa Istirahat-', 'Jenis Lembur',
+      'Jumlah Jam Dibayar', 'UPAH LEMBUR',
+    ],
+    [
+      1, '1001', 'Andi Wijaya', 'PKWT', 5400000, 'PRODUKSI', 'Operator',
+      'Perbaikan mesin & target produksi', '2026-10-05', '16:30', '2026-10-05', '20:30',
+      4, 3, 'Hari Kerja', 46.5, 1450000,
+    ],
+    [
+      2, '1002', 'Budi Santoso', 'PKWT', 5200000, 'MPC', 'Operator Gudang',
+      'Bongkar muat container malam', '2026-10-08', '17:00', '2026-10-08', '21:00',
+      4, 4, 'Hari Kerja', 7.5, 225434,
+    ],
+    [
+      3, '1002', 'Budi Santoso', 'PKWT', 5200000, 'MPC', 'Operator Gudang',
+      'Stock opname akhir bulan', '2026-10-18', '08:00', '2026-10-18', '16:00',
+      8, 7, 'Hari Libur', 14, 420809,
+    ],
+    // Summary row with "Total" in middle column (Jam Out) and blank NO/NIK
+    ['', '', '', '', '', '', '', '', '', '', '', 'Total', 16, 14, '', 68, 2096243],
+    // Grand Total in Overtime Description column
+    ['', '', '', '', '', '', '', 'Grand Total', '', '', '', '', '', '', '', 68, 2096243],
+    // Jumlah / Rata-rata / Prepared by / Jakarta date footer rows
+    ['', '', '', '', '', '', '', 'Jumlah', '', '', '', '', '', '', '', 68, 2096243],
+    ['', '', '', '', '', '', '', 'Rata-rata', '', '', '', '', '', '', '', 22.6, 698747],
+    ['', '', '', '', '', '', '', 'Prepared by HRGA', '', '', '', '', '', '', '', 0, 0],
+    ['', '', '', '', '', '', '', 'Jakarta, 20 Oktober 2026', '', '', '', '', '', '', '', 0, 0],
+    // Row with both NIK and Nama empty/NaN
+    [4, '', 'NaN', 'PKWT', 0, 'PRODUKSI', '', 'Baris rusak', '', '', '', '', 0, 0, '', 10, 999999],
+  ];
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(lemburAoa), 'LEMBUR');
+
+  const parsed = parseSalaryReportWorkbook(wb, 'SALARY REPORT_10. OKTOBER 2026.xlsx');
+
+  // 1. LEMBUR must strictly exclude all summary/footer/empty rows (only 3 real transactions kept)
+  assert.equal(parsed.overtimeRecords.length, 3);
+  const totalLemburUpah = parsed.overtimeRecords.reduce((s, o) => s + o.upahLembur, 0);
+  assert.equal(totalLemburUpah, 1450000 + 225434 + 420809);
+
+  // 2. PAYROLL Andi Wijaya must pick col P Rupiah (1,450,000), NOT col AR Overtime Rate (31,214), and pick Overtime Duration (46.5)
+  const andi = parsed.payrollRecords.find((p) => p.employeeId === '1001');
+  assert.ok(andi);
+  assert.equal(andi.overtimePay, 1450000);
+  assert.equal(andi.overtimeDuration, 46.5);
+
+  // 3. PAYROLL Budi Santoso had Overtime = 0 in PAYROLL, must auto-populate from LEMBUR (225,434 + 420,809 = 646,243 & 21.5 jam)
+  const budi = parsed.payrollRecords.find((p) => p.employeeId === '1002');
+  assert.ok(budi);
+  assert.equal(budi.overtimePay, 225434 + 420809);
+  assert.equal(budi.overtimeDuration, 21.5);
+});
+
+

@@ -184,8 +184,37 @@ export function computeAnalyticsSnapshot(
     };
   };
 
-  // Monthly Series Computation
-  const monthlySeries: MonthlyAggregatePoint[] = activeReports.map((rep) => {
+  let overtimeReconciledCount = 0;
+
+  // Build per-month 2-way reconciled payroll records (alias-aware fallback from LEMBUR when PAYROLL overtimePay == 0)
+  const reconciledReports = activeReports.map((rep) => {
+    const otFiltered = rep.overtimeRecords
+      .map(reconcileOvertimeRow)
+      .filter((o) => {
+        const m = getMasterEmp(o.nik);
+        const cls = m?.jobClassification || 'DIRECT LABOUR';
+        return filterEmployeeRow(resolveCanonicalNik(o.nik, nikAliases), o.name, o.department, cls, o.status);
+      });
+
+    const lemburByCanonNik = new Map<string, { upahLembur: number; paidHours: number }>();
+    const lemburByName = new Map<string, { upahLembur: number; paidHours: number }>();
+    for (const o of otFiltered) {
+      const cNik = resolveCanonicalNik(o.nik, nikAliases);
+      if (cNik && !cNik.startsWith('NONIK-')) {
+        const cur = lemburByCanonNik.get(cNik) ?? { upahLembur: 0, paidHours: 0 };
+        cur.upahLembur += o.upahLembur;
+        cur.paidHours += o.paidHours;
+        lemburByCanonNik.set(cNik, cur);
+      }
+      const normName = o.name.trim().toLowerCase();
+      if (normName) {
+        const cur = lemburByName.get(normName) ?? { upahLembur: 0, paidHours: 0 };
+        cur.upahLembur += o.upahLembur;
+        cur.paidHours += o.paidHours;
+        lemburByName.set(normName, cur);
+      }
+    }
+
     const payrollFiltered = rep.payrollRecords
       .map(reconcilePayrollRow)
       .filter((p) =>
@@ -196,7 +225,33 @@ export function computeAnalyticsSnapshot(
           p.jobClassification,
           p.employmentStatus
         )
-      );
+      )
+      .map((p) => {
+        if (rep.isCorrectionImport) return p;
+        const cNik = resolveCanonicalNik(p.employeeId, nikAliases);
+        const match =
+          (cNik && !cNik.startsWith('NONIK-') ? lemburByCanonNik.get(cNik) : undefined) ||
+          lemburByName.get(p.name.trim().toLowerCase());
+        if (!match) return p;
+
+        let nextOtPay = p.overtimePay;
+        let nextOtDur = p.overtimeDuration;
+        let reconciled = false;
+
+        if (p.sourceType === 'HR_CALCULATED' && nextOtPay <= 0 && match.upahLembur > 0) {
+          nextOtPay = Math.round(match.upahLembur);
+          reconciled = true;
+        }
+        if (nextOtDur <= 0 && match.paidHours > 0) {
+          nextOtDur = Number(match.paidHours.toFixed(1));
+          reconciled = true;
+        }
+        if (reconciled) {
+          overtimeReconciledCount++;
+          return { ...p, overtimePay: nextOtPay, overtimeDuration: nextOtDur };
+        }
+        return p;
+      });
 
     const attFiltered = rep.attendanceRecords
       .map(reconcileAttendanceRow)
@@ -204,138 +259,135 @@ export function computeAnalyticsSnapshot(
         filterEmployeeRow(resolveCanonicalNik(a.nik, nikAliases), a.name, a.department, a.kategori, a.status)
       );
 
-    const otFiltered = rep.overtimeRecords
-      .map(reconcileOvertimeRow)
-      .filter((o) => {
-        const m = getMasterEmp(o.nik);
-        const cls = m?.jobClassification || 'DIRECT LABOUR';
-        return filterEmployeeRow(resolveCanonicalNik(o.nik, nikAliases), o.name, o.department, cls, o.status);
-      });
-
-    const hrRows = payrollFiltered.filter((p) => p.sourceType === 'HR_CALCULATED');
-    const fatRows = payrollFiltered.filter((p) => p.sourceType === 'FAT_CALCULATED');
-
-    const payrollNikSet = new Set(payrollFiltered.map((p) => resolveCanonicalNik(p.employeeId, nikAliases)));
-    const officeNonPlantCount = filteredMasterActive.filter((e) => !payrollNikSet.has(e.employeeCode)).length;
-    const activeHeadcount =
-      payrollNikSet.size > 0
-        ? payrollNikSet.size + (filters.classification === 'DIRECT LABOUR' ? 0 : officeNonPlantCount)
-        : filteredMasterActive.length;
-
-    const periodMovements = recon.movements.filter((mv) => {
-      if (mv.periodKey !== rep.periodKey) return false;
-      const m = getMasterEmp(mv.nik);
-      return filterEmployeeRow(
-        mv.nik,
-        mv.name,
-        resolveDept(mv.department, m),
-        m?.jobClassification || 'DIRECT LABOUR',
-        resolveStatus('', m)
-      );
-    });
-
-    const joins = periodMovements.filter((m) => m.type === 'JOIN').length;
-    const exits = periodMovements.filter((m) => m.type === 'EXIT').length;
-    const turnoverRatePct = activeHeadcount > 0 ? Number(((exits / activeHeadcount) * 100).toFixed(2)) : 0;
-
-    const attendancePct =
-      attFiltered.length > 0
-        ? Number((attFiltered.reduce((s, a) => s + a.attendancePct, 0) / attFiltered.length).toFixed(2))
-        : 0;
-    const alpaDays = attFiltered.reduce((s, a) => s + a.aDays, 0);
-    const kkIncidents = attFiltered.reduce((s, a) => s + a.kkDays, 0);
-
-    const basicSalary = hrRows.reduce((s, p) => s + p.basicSalary, 0);
-    const insentif = hrRows.reduce((s, p) => s + p.insentif, 0);
-    const overtimePay = hrRows.reduce((s, p) => s + p.overtimePay, 0);
-    const revisiPay = hrRows.reduce((s, p) => s + p.revisiPay, 0);
-    const companyBpjsTotal = hrRows.reduce(
-      (s, p) => s + p.bpjsKesPerusahaan + p.jhtPerusahaan + p.jkkPerusahaan + p.jkmPerusahaan,
-      0
-    );
-    const grossPayroll = hrRows.reduce((s, p) => s + p.grossSalary, 0);
-    const takeHomePay = hrRows.reduce((s, p) => s + p.takeHomePay, 0);
-    const potonganBarangHilang = hrRows.reduce((s, p) => s + p.potonganBarangHilang, 0);
-    const potonganKehadiran = hrRows.reduce((s, p) => s + p.potonganKehadiran, 0);
-
-    const overtimeHoursPaid = Number(otFiltered.reduce((s, o) => s + o.paidHours, 0).toFixed(1));
-    const overtimeHoursActual = Number(otFiltered.reduce((s, o) => s + o.hoursWithoutBreak, 0).toFixed(1));
-
-    const boronganTotal =
-      filters.employmentStatus !== 'ALL' && filters.employmentStatus !== 'BORONGAN'
-        ? 0
-        : [...rep.boronganProduksi, ...rep.boronganMpc]
-            .filter((b) => {
-              const m = b.matchedNik ? getMasterEmp(b.matchedNik) : undefined;
-              const bDept = resolveDept(b.unit, m);
-              if (filters.department !== 'ALL' && bDept !== filters.department) return false;
-              return true;
-            })
-            .reduce((s, b) => s + b.totalAmount, 0);
-
-    return {
-      periodKey: rep.periodKey,
-      periodLabel: rep.periodLabel,
-      shortLabel: `${MONTH_SHORT_ID[(rep.month - 1) % 12]} ${String(rep.year).slice(-2)}`,
-      activeHeadcount,
-      hrPayrollCount: hrRows.length,
-      fatPayrollCount: fatRows.length,
-      officeNonPlantCount,
-      joins,
-      exits,
-      turnoverRatePct,
-      attendancePct,
-      alpaDays,
-      kkIncidents,
-      basicSalary,
-      insentif,
-      overtimePay,
-      revisiPay,
-      companyBpjsTotal,
-      grossPayroll,
-      takeHomePay,
-      potonganBarangHilang,
-      potonganKehadiran,
-      overtimeHoursPaid,
-      overtimeHoursActual,
-      boronganTotal,
-      overallCostVariance: rep.overallCost.varianceTotal,
-    };
+    return { rep, payrollFiltered, attFiltered, otFiltered };
   });
 
-  // Aggregate filtered & SSoT-reconciled HR Payroll, Attendance, Overtime, Revision, Borongan across selected periods
-  const allFilteredPayroll = activeReports.flatMap((rep) =>
-    rep.payrollRecords
-      .map(reconcilePayrollRow)
-      .filter((p) =>
-        filterEmployeeRow(
-          resolveCanonicalNik(p.employeeId, nikAliases),
-          p.name,
-          p.department,
-          p.jobClassification,
-          p.employmentStatus
-        )
-      )
+  // Monthly Series Computation
+  const monthlySeries: MonthlyAggregatePoint[] = reconciledReports.map(
+    ({ rep, payrollFiltered, attFiltered, otFiltered }) => {
+      const hrRows = payrollFiltered.filter((p) => p.sourceType === 'HR_CALCULATED');
+      const fatRows = payrollFiltered.filter((p) => p.sourceType === 'FAT_CALCULATED');
+
+      const payrollNikSet = new Set(payrollFiltered.map((p) => resolveCanonicalNik(p.employeeId, nikAliases)));
+      const officeNonPlantCount = filteredMasterActive.filter((e) => !payrollNikSet.has(e.employeeCode)).length;
+      const activeHeadcount =
+        payrollNikSet.size > 0
+          ? payrollNikSet.size + (filters.classification === 'DIRECT LABOUR' ? 0 : officeNonPlantCount)
+          : filteredMasterActive.length;
+
+      const periodMovements = recon.movements.filter((mv) => {
+        if (mv.periodKey !== rep.periodKey) return false;
+        const m = getMasterEmp(mv.nik);
+        return filterEmployeeRow(
+          mv.nik,
+          mv.name,
+          resolveDept(mv.department, m),
+          m?.jobClassification || 'DIRECT LABOUR',
+          resolveStatus('', m)
+        );
+      });
+
+      const joins = periodMovements.filter((m) => m.type === 'JOIN').length;
+      const exits = periodMovements.filter((m) => m.type === 'EXIT').length;
+      const turnoverRatePct = activeHeadcount > 0 ? Number(((exits / activeHeadcount) * 100).toFixed(2)) : 0;
+
+      const attendancePct =
+        attFiltered.length > 0
+          ? Number((attFiltered.reduce((s, a) => s + a.attendancePct, 0) / attFiltered.length).toFixed(2))
+          : 0;
+      const alpaDays = attFiltered.reduce((s, a) => s + a.aDays, 0);
+      const kkIncidents = attFiltered.reduce((s, a) => s + a.kkDays, 0);
+
+      const basicSalary = hrRows.reduce((s, p) => s + p.basicSalary, 0);
+      const insentif = hrRows.reduce((s, p) => s + p.insentif, 0);
+
+      const hrNikSet = new Set(hrRows.map((p) => resolveCanonicalNik(p.employeeId, nikAliases)));
+      const hrNameSet = new Set(hrRows.map((p) => p.name.trim().toLowerCase()));
+      const payrollOtPay = hrRows.reduce((s, p) => s + p.overtimePay, 0);
+      const unmatchedLemburPay = rep.isCorrectionImport
+        ? 0
+        : otFiltered
+            .filter((o) => {
+              const cNik = resolveCanonicalNik(o.nik, nikAliases);
+              return !hrNikSet.has(cNik) && !hrNameSet.has(o.name.trim().toLowerCase());
+            })
+            .reduce((s, o) => s + o.upahLembur, 0);
+      const overtimePay = Math.round(payrollOtPay + unmatchedLemburPay);
+
+      const revisiPay = hrRows.reduce((s, p) => s + p.revisiPay, 0);
+      const companyBpjsTotal = hrRows.reduce(
+        (s, p) => s + p.bpjsKesPerusahaan + p.jhtPerusahaan + p.jkkPerusahaan + p.jkmPerusahaan,
+        0
+      );
+      const grossPayroll = hrRows.reduce((s, p) => s + p.grossSalary, 0);
+      const takeHomePay = hrRows.reduce((s, p) => s + p.takeHomePay, 0);
+      const potonganBarangHilang = hrRows.reduce((s, p) => s + p.potonganBarangHilang, 0);
+      const potonganKehadiran = hrRows.reduce((s, p) => s + p.potonganKehadiran, 0);
+
+      const allPayrollNikSet = new Set(payrollFiltered.map((p) => resolveCanonicalNik(p.employeeId, nikAliases)));
+      const allPayrollNameSet = new Set(payrollFiltered.map((p) => p.name.trim().toLowerCase()));
+      const payrollHoursPaid = payrollFiltered.reduce((s, p) => s + p.overtimeDuration, 0);
+      const unmatchedLemburHours = rep.isCorrectionImport
+        ? 0
+        : otFiltered
+            .filter((o) => {
+              const cNik = resolveCanonicalNik(o.nik, nikAliases);
+              return !allPayrollNikSet.has(cNik) && !allPayrollNameSet.has(o.name.trim().toLowerCase());
+            })
+            .reduce((s, o) => s + o.paidHours, 0);
+      const overtimeHoursPaid = Number((payrollHoursPaid + unmatchedLemburHours).toFixed(1));
+      const overtimeHoursActual = Number(otFiltered.reduce((s, o) => s + o.hoursWithoutBreak, 0).toFixed(1));
+
+      const boronganTotal =
+        filters.employmentStatus !== 'ALL' && filters.employmentStatus !== 'BORONGAN'
+          ? 0
+          : [...rep.boronganProduksi, ...rep.boronganMpc]
+              .filter((b) => {
+                const m = b.matchedNik ? getMasterEmp(b.matchedNik) : undefined;
+                const bDept = resolveDept(b.unit, m);
+                if (filters.department !== 'ALL' && bDept !== filters.department) return false;
+                return true;
+              })
+              .reduce((s, b) => s + b.totalAmount, 0);
+
+      return {
+        periodKey: rep.periodKey,
+        periodLabel: rep.periodLabel,
+        shortLabel: `${MONTH_SHORT_ID[(rep.month - 1) % 12]} ${String(rep.year).slice(-2)}`,
+        activeHeadcount,
+        hrPayrollCount: hrRows.length,
+        fatPayrollCount: fatRows.length,
+        officeNonPlantCount,
+        joins,
+        exits,
+        turnoverRatePct,
+        attendancePct,
+        alpaDays,
+        kkIncidents,
+        basicSalary,
+        insentif,
+        overtimePay,
+        revisiPay,
+        companyBpjsTotal,
+        grossPayroll,
+        takeHomePay,
+        potonganBarangHilang,
+        potonganKehadiran,
+        overtimeHoursPaid,
+        overtimeHoursActual,
+        boronganTotal,
+        overallCostVariance: rep.overallCost.varianceTotal,
+      };
+    }
   );
+
+  // Aggregate filtered & SSoT-reconciled HR Payroll, Attendance, Overtime, Revision, Borongan across selected periods
+  const allFilteredPayroll = reconciledReports.flatMap((r) => r.payrollFiltered);
   const hrPayrollOnly = allFilteredPayroll.filter((p) => p.sourceType === 'HR_CALCULATED');
 
-  const allFilteredAttendance = activeReports.flatMap((rep) =>
-    rep.attendanceRecords
-      .map(reconcileAttendanceRow)
-      .filter((a) =>
-        filterEmployeeRow(resolveCanonicalNik(a.nik, nikAliases), a.name, a.department, a.kategori, a.status)
-      )
-  );
+  const allFilteredAttendance = reconciledReports.flatMap((r) => r.attFiltered);
 
-  const allFilteredOvertime = activeReports.flatMap((rep) =>
-    rep.overtimeRecords
-      .map(reconcileOvertimeRow)
-      .filter((o) => {
-        const m = getMasterEmp(o.nik);
-        const cls = m?.jobClassification || 'DIRECT LABOUR';
-        return filterEmployeeRow(resolveCanonicalNik(o.nik, nikAliases), o.name, o.department, cls, o.status);
-      })
-  );
+  const allFilteredOvertime = reconciledReports.flatMap((r) => r.otFiltered);
 
   const allFilteredRevisions = activeReports.flatMap((rep) =>
     rep.revisionRecords.filter((rv) => {
@@ -408,11 +460,13 @@ export function computeAnalyticsSnapshot(
   const totalAlpaDays = allFilteredAttendance.reduce((s, a) => s + a.aDays, 0);
   const totalKkIncidents = allFilteredAttendance.reduce((s, a) => s + a.kkDays, 0);
 
-  const totalOvertimeHoursPaid = Number(allFilteredOvertime.reduce((s, o) => s + o.paidHours, 0).toFixed(1));
-  const totalOvertimeHoursActual = Number(allFilteredOvertime.reduce((s, o) => s + o.hoursWithoutBreak, 0).toFixed(1));
-  const otCostFromSheet = allFilteredOvertime.reduce((s, o) => s + o.upahLembur, 0);
-  const otCostFromPayroll = hrPayrollOnly.reduce((s, p) => s + p.overtimePay, 0);
-  const totalOvertimeCost = otCostFromSheet > 0 ? otCostFromSheet : otCostFromPayroll;
+  const totalOvertimeHoursPaid = Number(
+    monthlySeries.reduce((s, m) => s + m.overtimeHoursPaid, 0).toFixed(1)
+  );
+  const totalOvertimeHoursActual = Number(
+    allFilteredOvertime.reduce((s, o) => s + o.hoursWithoutBreak, 0).toFixed(1)
+  );
+  const totalOvertimeCost = Math.round(monthlySeries.reduce((s, m) => s + m.overtimePay, 0));
 
   const totalGrossPayroll = hrPayrollOnly.reduce((s, p) => s + p.grossSalary, 0);
   const totalTakeHomePay = hrPayrollOnly.reduce((s, p) => s + p.takeHomePay, 0);
@@ -1024,6 +1078,7 @@ export function computeAnalyticsSnapshot(
       totalBoronganPayout: Math.round(totalBoronganPayout),
       totalRevisionAmount: Math.round(totalRevisionAmount),
       totalRevisionCount: allFilteredRevisions.length,
+      overtimeReconciledCount,
     },
     monthlySeries,
     departmentBreakdown,

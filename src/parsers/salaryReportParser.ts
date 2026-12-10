@@ -185,12 +185,113 @@ function parsePayrollSheet(
     };
   }
 
-  const col = anchor.columnMap;
+  const col = { ...anchor.columnMap };
+
+  // Strict Overtime Column Disambiguation:
+  // Row 6 often has a merged group header "Overtime" above "Overtime Rate" (col AR) & "Overtime Duration" (col AS),
+  // while Row 7 (main field header row) has the Rupiah amount column "Overtime" (col P, between Basic Salary/Insentif and Gross Salary).
+  const headerRow = rows[anchor.headerRowIndex] ?? [];
+  const nextRow = rows[anchor.headerRowIndex + 1] ?? [];
+  const nextRowStrs = nextRow.map((c) => normalizeCellString(c));
+  const nextRowHasFieldHeaders = nextRowStrs.some((s) =>
+    /^(overtime(\s*rate|\s*duration)?|basic\s*salary|insentif|revisi|gross\s*salary|take\s*home\s*pay|tarif\s*lembur|jam\s*lembur|durasi\s*lembur)$/i.test(
+      s
+    )
+  );
+  const nextRowHasEmployee =
+    col.name !== undefined &&
+    normalizeCellString(nextRow[col.name]) !== '' &&
+    !/^(name|nama|nama karyawan)$/i.test(normalizeCellString(nextRow[col.name])) &&
+    !nextRowHasFieldHeaders;
+  const hasPayrollSubHeader = nextRowHasFieldHeaders && !nextRowHasEmployee;
+  const dataStartRow = anchor.headerRowIndex + (hasPayrollSubHeader ? 2 : 1);
+
+  const OVERTIME_RATE_RX = /^(overtime\s*rate|tarif\s*lembur)$/i;
+  const OVERTIME_DURATION_RX = /^(overtime\s*duration|jam\s*lembur|durasi\s*lembur)$/i;
+  const OVERTIME_PAY_RX = /^(overtime|upah\s*lembur|lembur|ot)$/i;
+
+  const scanRows = hasPayrollSubHeader ? [nextRow, headerRow] : [headerRow, nextRow];
+  let detectedRateCol: number | undefined = col.overtimeRate;
+  let detectedDurCol: number | undefined = col.overtimeDuration;
+
+  for (const rCells of scanRows) {
+    rCells.forEach((cell, cIdx) => {
+      const text = normalizeCellString(cell);
+      if (!text) return;
+      if (OVERTIME_RATE_RX.test(text)) {
+        detectedRateCol = cIdx;
+      } else if (OVERTIME_DURATION_RX.test(text)) {
+        detectedDurCol = cIdx;
+      }
+    });
+  }
+  if (detectedRateCol !== undefined) col.overtimeRate = detectedRateCol;
+  if (detectedDurCol !== undefined) col.overtimeDuration = detectedDurCol;
+
+  const isOvertimeGroupHeaderCell = (rowIdx: number, colIdx: number): boolean => {
+    if (colIdx === col.overtimeRate || colIdx === col.overtimeDuration) return true;
+    const cellBelow = normalizeCellString(rows[rowIdx + 1]?.[colIdx]);
+    if (OVERTIME_RATE_RX.test(cellBelow) || OVERTIME_DURATION_RX.test(cellBelow)) return true;
+    const cellBelowRight = normalizeCellString(rows[rowIdx + 1]?.[colIdx + 1]);
+    if (OVERTIME_DURATION_RX.test(cellBelowRight) && OVERTIME_RATE_RX.test(cellBelow)) return true;
+    return false;
+  };
+
+  const lowerBoundCol =
+    col.insentif !== undefined
+      ? col.insentif
+      : col.basicSalary !== undefined
+        ? col.basicSalary
+        : -1;
+  const upperBoundCol =
+    col.grossSalary !== undefined
+      ? col.grossSalary
+      : col.takeHomePay !== undefined
+        ? col.takeHomePay
+        : Number.MAX_SAFE_INTEGER;
+
+  // Search main field header row first (sub-header row if 2-row header, else primary header row)
+  const headerSearchOrder: Array<{ rowIdx: number; cells: unknown[] }> = hasPayrollSubHeader
+    ? [
+        { rowIdx: anchor.headerRowIndex + 1, cells: nextRow },
+        { rowIdx: anchor.headerRowIndex, cells: headerRow },
+      ]
+    : [{ rowIdx: anchor.headerRowIndex, cells: headerRow }];
+
+  const overtimePayCandidates: Array<{ colIdx: number; priority: number }> = [];
+  for (let hPass = 0; hPass < headerSearchOrder.length; hPass++) {
+    const { rowIdx, cells } = headerSearchOrder[hPass];
+    cells.forEach((cell, cIdx) => {
+      const text = normalizeCellString(cell);
+      if (!text || !OVERTIME_PAY_RX.test(text)) return;
+      if (isOvertimeGroupHeaderCell(rowIdx, cIdx)) return;
+
+      const betweenBasicAndGross = cIdx > lowerBoundCol && cIdx < upperBoundCol;
+      const beforeRate =
+        col.overtimeRate === undefined || cIdx < col.overtimeRate;
+      const priority =
+        (betweenBasicAndGross ? 100 : 0) +
+        (hPass === 0 ? 20 : 0) +
+        (beforeRate ? 10 : -50);
+      overtimePayCandidates.push({ colIdx: cIdx, priority });
+    });
+  }
+
+  if (overtimePayCandidates.length > 0) {
+    overtimePayCandidates.sort((a, b) => b.priority - a.priority || a.colIdx - b.colIdx);
+    col.overtimePay = overtimePayCandidates[0].colIdx;
+  } else if (
+    col.overtimePay !== undefined &&
+    (col.overtimePay === col.overtimeRate || col.overtimePay === col.overtimeDuration)
+  ) {
+    delete col.overtimePay;
+  }
+
   const records: PayrollRecord[] = [];
   let totalRowIndex = rows.length;
 
   // Table 1: HR-Calculated Payroll (stops strictly at TOTAL row)
-  for (let r = anchor.headerRowIndex + 1; r < rows.length; r++) {
+  for (let r = dataStartRow; r < rows.length; r++) {
     const row = rows[r];
     if (!Array.isArray(row)) continue;
 
@@ -560,16 +661,32 @@ function parseLemburSheet(
   const col = anchor.columnMap;
   const records: OvertimeRecord[] = [];
   let ignoredTrailing = 0;
+  const LEMBUR_SUMMARY_CELL_REGEX = /^(total|grand\s*total|jumlah|rata-rata|prepared\s*by|jakarta\s*,)/i;
+  const isEmptyOrNaN = (val: string) => {
+    const clean = val.trim().toLowerCase();
+    return !clean || clean === 'nan' || clean === 'undefined' || clean === 'null' || clean === '-';
+  };
 
   for (let r = anchor.headerRowIndex + 1; r < rows.length; r++) {
     const row = rows[r];
     if (!Array.isArray(row)) continue;
 
-    if (isTotalRow(row, col.nik, col.name)) continue;
+    // Strictly exclude any summary/signature row where ANY cell matches Total / Grand Total / Jumlah / Rata-rata / Prepared by / Jakarta,
+    const hasSummaryCell = row.some((cell) => {
+      const s = normalizeCellString(cell);
+      return s !== '' && LEMBUR_SUMMARY_CELL_REGEX.test(s);
+    });
+    if (hasSummaryCell || isTotalRow(row, col.nik, col.name)) {
+      ignoredTrailing++;
+      continue;
+    }
 
     const getCell = (k: string) => (col[k] !== undefined ? row[col[k]] : undefined);
     const rawNikCell = normalizeCellString(getCell('nik'));
     const name = normalizeCellString(getCell('name'));
+
+    // Strictly exclude rows where BOTH NIK and Nama are empty/NaN
+    if (isEmptyOrNaN(rawNikCell) && isEmptyOrNaN(name)) continue;
 
     // Ignore trailing non-employee notes like "Hitung di FAT" in the NIK column
     if (
@@ -582,9 +699,9 @@ function parseLemburSheet(
       continue;
     }
 
-    const nik = normalizeNik(rawNikCell);
-    if (!nik && !name) continue;
-    if (!name || name.toUpperCase() === 'NAMA') continue;
+    const nik = isEmptyOrNaN(rawNikCell) ? '' : normalizeNik(rawNikCell);
+    if (!nik && isEmptyOrNaN(name)) continue;
+    if (isEmptyOrNaN(name) || name.toUpperCase() === 'NAMA' || name.toUpperCase() === 'NAME') continue;
 
     const hoursWithBreak = parseNumeric(getCell('hoursWithBreak'));
     const hoursWithoutBreak = parseNumeric(getCell('hoursWithoutBreak')) || hoursWithBreak;
@@ -965,6 +1082,68 @@ export function parseSalaryReportWorkbook(
         headerRowIndex: 0,
         notes: [`Sheet tambahan diparsing dengan fallback generik (${extra.headers.length} kolom).`],
       });
+    }
+  }
+
+  // 2-Way Overtime Reconciliation (Parse-Time):
+  // If PAYROLL reports Overtime = 0 (or missing) while LEMBUR has valid UPAH LEMBUR > 0 for the same employee/month,
+  // automatically populate/fallback monthly overtime cost & paid hours from LEMBUR.
+  if (payrollRecords.length > 0 && overtimeRecords.length > 0) {
+    const lemburByNik = new Map<string, { upahLembur: number; paidHours: number }>();
+    const lemburByName = new Map<string, { upahLembur: number; paidHours: number }>();
+
+    for (const o of overtimeRecords) {
+      if (o.nik && !o.nik.startsWith('NONIK-')) {
+        const cur = lemburByNik.get(o.nik) ?? { upahLembur: 0, paidHours: 0 };
+        cur.upahLembur += o.upahLembur;
+        cur.paidHours += o.paidHours;
+        lemburByNik.set(o.nik, cur);
+      }
+      const normName = o.name.trim().toLowerCase();
+      if (normName) {
+        const cur = lemburByName.get(normName) ?? { upahLembur: 0, paidHours: 0 };
+        cur.upahLembur += o.upahLembur;
+        cur.paidHours += o.paidHours;
+        lemburByName.set(normName, cur);
+      }
+    }
+
+    let reconciledRows = 0;
+    payrollRecords = payrollRecords.map((p) => {
+      const match =
+        (p.employeeId && !p.employeeId.startsWith('NONIK-') ? lemburByNik.get(p.employeeId) : undefined) ||
+        lemburByName.get(p.name.trim().toLowerCase());
+      if (!match) return p;
+
+      let nextOtPay = p.overtimePay;
+      let nextOtDur = p.overtimeDuration;
+      let changed = false;
+
+      if (p.sourceType === 'HR_CALCULATED' && nextOtPay <= 0 && match.upahLembur > 0) {
+        nextOtPay = Math.round(match.upahLembur);
+        changed = true;
+      }
+      if (nextOtDur <= 0 && match.paidHours > 0) {
+        nextOtDur = Number(match.paidHours.toFixed(1));
+        changed = true;
+      }
+
+      if (!changed) return p;
+      reconciledRows++;
+      return {
+        ...p,
+        overtimePay: nextOtPay,
+        overtimeDuration: nextOtDur,
+      };
+    });
+
+    if (reconciledRows > 0) {
+      const payrollLog = parseLogs.find((l) => l.detectedType === 'PAYROLL');
+      if (payrollLog) {
+        payrollLog.notes.push(
+          `Rekonsiliasi 2-arah PAYROLL ↔ LEMBUR: ${reconciledRows} baris karyawan otomatis dilengkapi biaya/jam lembur dari sheet LEMBUR.`
+        );
+      }
     }
   }
 

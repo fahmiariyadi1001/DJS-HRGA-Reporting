@@ -1,14 +1,120 @@
 import * as XLSX from 'xlsx';
-import type { AnalyticsSnapshot, MasterDatabaseDataset } from '../types/hrga';
+import type {
+  AnalyticsSnapshot,
+  MasterDatabaseDataset,
+  MonthlyReportDataset,
+  NikAliasMap,
+} from '../types/hrga';
+import {
+  extractMasterCatalogs,
+  normalizeEmploymentStatus,
+  normalizeMasterDepartment,
+  parseShiftGroup,
+  resolveDepartmentSSoT,
+  resolveEmploymentStatusSSoT,
+  UNREGISTERED_DB_LABEL,
+} from '../parsers/schemaDetector';
+import { resolveCanonicalNik } from '../engine/reconciliationEngine';
+
+export const MASTER_CLEAN_HEADERS = [
+  'NIK',
+  'Nama',
+  'Departemen',
+  'Jabatan',
+  'Work_Section',
+  'Klasifikasi',
+  'Status_Kerja',
+  'Salary_Type',
+  'Join_Date',
+  'Contract_Effective',
+  'Contract_Deadline',
+  'Last_Date',
+  'Status_Aktif',
+  'PTKP',
+  'Gender',
+  'Age',
+  'No_Rekening',
+] as const;
+
+export const PAYROLL_REKAP_HEADERS = [
+  'Periode_Bulan',
+  'NIK',
+  'Nama',
+  'Departemen',
+  'Status_Kerja',
+  'Source_Payroll',
+  'Basic_Salary',
+  'Insentif',
+  'Biaya_Lembur',
+  'Jam_Lembur',
+  'Revisi',
+  'BPJS_Perusahaan',
+  'Gross_Salary',
+  'Potongan_Kehadiran',
+  'Potongan_Barang',
+  'Total_Deduction',
+  'Take_Home_Pay',
+] as const;
+
+export const ABSENSI_REKAP_HEADERS = [
+  'Periode_Bulan',
+  'NIK',
+  'Nama',
+  'Departemen',
+  'Grup_Shift',
+  'Target_Hari_Kerja',
+  'Actual_Hari_Kerja',
+  'Persen_Kehadiran',
+  'Shift_1',
+  'Shift_2',
+  'Shift_3',
+  'Cuti_CT',
+  'Sakit_Dokter_SD',
+  'Sakit_S',
+  'Izin_I',
+  'Alpa_A',
+  'Kecelakaan_Kerja_KK',
+  'Total_Hari_Potongan',
+] as const;
+
+export const MUTASI_HEADERS = [
+  'Periode_Bulan',
+  'Tipe_Mutasi',
+  'NIK',
+  'Nama',
+  'Departemen',
+  'Tanggal_Efektif',
+  'Sumber_Deteksi',
+] as const;
+
+function buildSheetFromRows<T extends Record<string, unknown>>(
+  rows: T[],
+  headers: readonly string[]
+): XLSX.WorkSheet {
+  if (rows.length === 0) {
+    return XLSX.utils.aoa_to_sheet([[...headers]]);
+  }
+  return XLSX.utils.json_to_sheet(rows, { header: [...headers] });
+}
 
 export function buildConsolidatedMasterWorkbook(
   analytics: AnalyticsSnapshot,
-  masterDb: MasterDatabaseDataset | null
+  masterDb: MasterDatabaseDataset | null,
+  monthlyReports: MonthlyReportDataset[] = [],
+  nikAliases: NikAliasMap = {}
 ): XLSX.WorkBook {
   const wb = XLSX.utils.book_new();
   const { kpis } = analytics;
 
-  // 1. Executive_KPIs
+  const { departments: canonicalDepartments, statuses: canonicalStatuses } = extractMasterCatalogs(masterDb);
+  const masterByNik = new Map(
+    [...(masterDb?.resignedEmployees ?? []), ...(masterDb?.activeEmployees ?? [])].map((e) => [
+      resolveCanonicalNik(e.employeeCode, nikAliases),
+      e,
+    ])
+  );
+
+  // 1. Executive_KPIs (read-only summary tab)
   const kpiRows = [
     { Metrik: 'Perusahaan / Plant', Nilai: 'PT Dinito Jaya Sakti — Kapuk Plant', Satuan: '-' },
     { Metrik: 'Tanggal Ekspor', Nilai: new Date().toLocaleDateString('id-ID'), Satuan: '-' },
@@ -36,97 +142,172 @@ export function buildConsolidatedMasterWorkbook(
   ];
   XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(kpiRows), 'Executive_KPIs');
 
-  // 2. Master_Karyawan_Clean
-  const masterRows = (masterDb?.activeEmployees ?? []).map((e) => ({
-    NIK: e.employeeCode,
-    Nama: e.name,
-    Departemen: e.department,
-    Jabatan: e.jobPosition,
-    Klasifikasi: e.jobClassification,
-    Status_Kerja: e.employmentStatus,
-    Tanggal_Masuk: e.joinDate || '-',
-    Masa_Kerja_Thn: e.lengthOfServiceYears ?? '-',
-    Akhir_Kontrak: e.contractDeadlineDate || '-',
-    Sisa_Hari_Kontrak: e.deadlineDays ?? '-',
-    Usia: e.age ?? '-',
-    Gender: e.gender,
-    Agama: e.religion,
-    Domisili: e.domicileCity,
-    Pendidikan: e.education,
-    PTKP: e.statusPtkp,
-    Kategori_TER: e.kategoriPph21,
-    Bank: e.bank,
-    Skor_Kelengkapan_Pct: e.completenessScore,
-    Field_Kosong: e.missingFields.join(', ') || '-',
-  }));
+  // 2. Master_Karyawan_Clean (editable round-trip sheet with standardized Row-1 headers)
+  const seenMasterNiks = new Set<string>();
+  const combinedMaster = [
+    ...(masterDb?.activeEmployees ?? []).map((e) => ({ emp: e, statusAktif: 'AKTIF' })),
+    ...(masterDb?.resignedEmployees ?? []).map((e) => ({ emp: e, statusAktif: 'RESIGNED' })),
+  ];
+  const masterRows: Array<Record<string, unknown>> = [];
+  for (const { emp, statusAktif } of combinedMaster) {
+    const canonNik = resolveCanonicalNik(emp.employeeCode, nikAliases);
+    if (seenMasterNiks.has(canonNik)) continue;
+    seenMasterNiks.add(canonNik);
+    masterRows.push({
+      NIK: canonNik,
+      Nama: emp.name,
+      Departemen: normalizeMasterDepartment(emp.department) || UNREGISTERED_DB_LABEL,
+      Jabatan: emp.jobPosition,
+      Work_Section: emp.workSection,
+      Klasifikasi: emp.jobClassification,
+      Status_Kerja: normalizeEmploymentStatus(emp.employmentStatus),
+      Salary_Type: emp.salaryType,
+      Join_Date: emp.joinDate || '',
+      Contract_Effective: emp.contractEffectiveDate || '',
+      Contract_Deadline: emp.contractDeadlineDate || '',
+      Last_Date: emp.lastDate || '',
+      Status_Aktif: statusAktif,
+      PTKP: emp.statusPtkp,
+      Gender: emp.gender,
+      Age: emp.age ?? '',
+      No_Rekening: emp.accountNumber || '',
+    });
+  }
   XLSX.utils.book_append_sheet(
     wb,
-    XLSX.utils.json_to_sheet(masterRows.length > 0 ? masterRows : [{ Info: 'Tidak ada data master karyawan' }]),
+    buildSheetFromRows(masterRows, MASTER_CLEAN_HEADERS),
     'Master_Karyawan_Clean'
   );
 
-  // 3. Mutasi_In_Out
+  // 3. Mutasi_In_Out (editable round-trip sheet with standardized Row-1 headers)
   const movementRows = analytics.movements.map((m) => ({
-    Periode: m.periodLabel,
-    Tipe: m.type === 'JOIN' ? 'MASUK' : 'KELUAR',
+    Periode_Bulan: m.periodKey,
+    Tipe_Mutasi: m.type === 'JOIN' ? 'MASUK' : 'KELUAR',
     NIK: m.nik,
     Nama: m.name,
     Departemen: m.department,
-    Jabatan: m.jobPosition,
-    Tanggal: m.eventDate || '-',
-    Sumber_Sinyal: m.signalSource,
-    Kategori_Keluar: m.exitCategory || '-',
-    Masa_Kerja_Bulan: m.tenureMonths ?? '-',
-    Keterangan: m.reason,
+    Tanggal_Efektif: m.eventDate || '',
+    Sumber_Deteksi: m.signalSource,
   }));
   XLSX.utils.book_append_sheet(
     wb,
-    XLSX.utils.json_to_sheet(movementRows.length > 0 ? movementRows : [{ Info: 'Belum ada data mutasi' }]),
+    buildSheetFromRows(movementRows, MUTASI_HEADERS),
     'Mutasi_In_Out'
   );
 
-  // 4. Rekap_Payroll_Bulanan
-  const payrollRows = analytics.monthlySeries.map((m) => ({
-    Periode: m.periodLabel,
-    Headcount_Aktif: m.activeHeadcount,
-    HR_Payroll_Count: m.hrPayrollCount,
-    FAT_Count: m.fatPayrollCount,
-    Gaji_Pokok_IDR: m.basicSalary,
-    Insentif_IDR: m.insentif,
-    Lembur_IDR: m.overtimePay,
-    Revisi_IDR: m.revisiPay,
-    BPJS_Perusahaan_IDR: m.companyBpjsTotal,
-    Payroll_Bruto_IDR: m.grossPayroll,
-    Take_Home_Pay_IDR: m.takeHomePay,
-    Potongan_Kehadiran_IDR: m.potonganKehadiran,
-    Potongan_Barang_Hilang_IDR: m.potonganBarangHilang,
-    Borongan_IDR: m.boronganTotal,
-    Selisih_Overall_Cost_IDR: m.overallCostVariance,
-  }));
+  // 4. Rekap_Payroll_Bulanan (employee-level editable round-trip sheet with 2-way reconciled overtime)
+  const sortedReports = [...monthlyReports].sort((a, b) => a.periodKey.localeCompare(b.periodKey));
+  const payrollRows: Array<Record<string, unknown>> = [];
+
+  for (const rep of sortedReports) {
+    // Build per-month LEMBUR lookup for 2-way fallback on export
+    const lemburByNik = new Map<string, { upah: number; jam: number }>();
+    const lemburByName = new Map<string, { upah: number; jam: number }>();
+    for (const o of rep.overtimeRecords) {
+      const cNik = resolveCanonicalNik(o.nik, nikAliases);
+      if (cNik && !cNik.startsWith('NONIK-')) {
+        const cur = lemburByNik.get(cNik) ?? { upah: 0, jam: 0 };
+        cur.upah += o.upahLembur;
+        cur.jam += o.paidHours;
+        lemburByNik.set(cNik, cur);
+      }
+      const normName = o.name.trim().toLowerCase();
+      if (normName) {
+        const cur = lemburByName.get(normName) ?? { upah: 0, jam: 0 };
+        cur.upah += o.upahLembur;
+        cur.jam += o.paidHours;
+        lemburByName.set(normName, cur);
+      }
+    }
+
+    for (const p of rep.payrollRecords) {
+      const cNik = resolveCanonicalNik(p.employeeId, nikAliases);
+      const m = masterByNik.get(cNik);
+      const dept = resolveDepartmentSSoT(p.department, m, canonicalDepartments);
+      const status = resolveEmploymentStatusSSoT(p.employmentStatus, m, canonicalStatuses);
+
+      const otMatch =
+        (cNik && !cNik.startsWith('NONIK-') ? lemburByNik.get(cNik) : undefined) ||
+        lemburByName.get(p.name.trim().toLowerCase());
+
+      const biayaLembur =
+        !rep.isCorrectionImport && p.sourceType === 'HR_CALCULATED' && p.overtimePay <= 0 && otMatch && otMatch.upah > 0
+          ? Math.round(otMatch.upah)
+          : Math.round(p.overtimePay);
+      const jamLembur =
+        !rep.isCorrectionImport && p.overtimeDuration <= 0 && otMatch && otMatch.jam > 0
+          ? Number(otMatch.jam.toFixed(1))
+          : Number(p.overtimeDuration.toFixed(1));
+
+      const bpjsPerusahaan = Math.round(
+        p.bpjsKesPerusahaan + p.jhtPerusahaan + p.jkkPerusahaan + p.jkmPerusahaan
+      );
+
+      payrollRows.push({
+        Periode_Bulan: rep.periodKey,
+        NIK: cNik,
+        Nama: p.name,
+        Departemen: dept,
+        Status_Kerja: status,
+        Source_Payroll: p.sourceType,
+        Basic_Salary: Math.round(p.basicSalary),
+        Insentif: Math.round(p.insentif),
+        Biaya_Lembur: biayaLembur,
+        Jam_Lembur: jamLembur,
+        Revisi: Math.round(p.revisiPay),
+        BPJS_Perusahaan: bpjsPerusahaan,
+        Gross_Salary: Math.round(p.grossSalary),
+        Potongan_Kehadiran: Math.round(p.potonganKehadiran),
+        Potongan_Barang: Math.round(p.potonganBarangHilang),
+        Total_Deduction: Math.round(p.totalDeduction),
+        Take_Home_Pay: Math.round(p.takeHomePay),
+      });
+    }
+  }
   XLSX.utils.book_append_sheet(
     wb,
-    XLSX.utils.json_to_sheet(payrollRows.length > 0 ? payrollRows : [{ Info: 'Belum ada laporan payroll bulanan' }]),
+    buildSheetFromRows(payrollRows, PAYROLL_REKAP_HEADERS),
     'Rekap_Payroll_Bulanan'
   );
 
-  // 5. Rekap_Absensi_Bulanan
-  const absensiRows = analytics.monthlySeries.map((m) => ({
-    Periode: m.periodLabel,
-    Headcount: m.activeHeadcount,
-    Rata_Rata_Kehadiran_Pct: m.attendancePct,
-    Total_Alpa_Hari: m.alpaDays,
-    Insiden_KK_Hari: m.kkIncidents,
-    Turnover_Bulanan_Pct: m.turnoverRatePct,
-    Masuk: m.joins,
-    Keluar: m.exits,
-  }));
+  // 5. Rekap_Absensi_Bulanan (employee-level editable round-trip sheet)
+  const absensiRows: Array<Record<string, unknown>> = [];
+  for (const rep of sortedReports) {
+    for (const a of rep.attendanceRecords) {
+      const cNik = resolveCanonicalNik(a.nik, nikAliases);
+      const m = masterByNik.get(cNik);
+      const dept = resolveDepartmentSSoT(a.department, m, canonicalDepartments);
+      const parsedGrup = parseShiftGroup(a.grup);
+
+      absensiRows.push({
+        Periode_Bulan: rep.periodKey,
+        NIK: cNik,
+        Nama: a.name,
+        Departemen: dept,
+        Grup_Shift: parsedGrup.isShiftGroup ? parsedGrup.normalizedLabel : '',
+        Target_Hari_Kerja: a.targetWorkDays,
+        Actual_Hari_Kerja: a.actualWorkDays,
+        Persen_Kehadiran: a.attendancePct,
+        Shift_1: a.shift1,
+        Shift_2: a.shift2,
+        Shift_3: a.shift3,
+        Cuti_CT: a.ctDays,
+        Sakit_Dokter_SD: a.sdDays,
+        Sakit_S: a.sDays,
+        Izin_I: a.iDays,
+        Alpa_A: a.aDays,
+        Kecelakaan_Kerja_KK: a.kkDays,
+        Total_Hari_Potongan: a.totalPotonganDays,
+      });
+    }
+  }
   XLSX.utils.book_append_sheet(
     wb,
-    XLSX.utils.json_to_sheet(absensiRows.length > 0 ? absensiRows : [{ Info: 'Belum ada data absensi' }]),
+    buildSheetFromRows(absensiRows, ABSENSI_REKAP_HEADERS),
     'Rekap_Absensi_Bulanan'
   );
 
-  // 6. Rekap_Lembur_Dept
+  // 6. Rekap_Lembur_Dept (read-only summary tab)
   const lemburRows = analytics.overtimeByDept.map((d) => ({
     Departemen: d.department,
     Jam_Dengan_Istirahat: d.hoursWithBreak,
@@ -145,7 +326,7 @@ export function buildConsolidatedMasterWorkbook(
     'Rekap_Lembur_Dept'
   );
 
-  // 7. Audit_Data_Anomalies
+  // 7. Audit_Data_Anomalies (read-only summary tab)
   const anomalyRows = analytics.conflicts.map((c) => ({
     ID_Temuan: c.id,
     Tipe_Anomali: c.conflictType,
@@ -162,7 +343,9 @@ export function buildConsolidatedMasterWorkbook(
   }));
   XLSX.utils.book_append_sheet(
     wb,
-    XLSX.utils.json_to_sheet(anomalyRows.length > 0 ? anomalyRows : [{ Info: 'Tidak ditemukan anomali integritas data' }]),
+    XLSX.utils.json_to_sheet(
+      anomalyRows.length > 0 ? anomalyRows : [{ Info: 'Tidak ditemukan anomali integritas data' }]
+    ),
     'Audit_Data_Anomalies'
   );
 
@@ -171,9 +354,11 @@ export function buildConsolidatedMasterWorkbook(
 
 export function exportConsolidatedMasterExcel(
   analytics: AnalyticsSnapshot,
-  masterDb: MasterDatabaseDataset | null
+  masterDb: MasterDatabaseDataset | null,
+  monthlyReports: MonthlyReportDataset[] = [],
+  nikAliases: NikAliasMap = {}
 ): void {
-  const wb = buildConsolidatedMasterWorkbook(analytics, masterDb);
+  const wb = buildConsolidatedMasterWorkbook(analytics, masterDb, monthlyReports, nikAliases);
   const stamp = new Date().toISOString().slice(0, 10);
   XLSX.writeFile(wb, `DJS_HRGA_Konsolidasi_Tahunan_${stamp}.xlsx`);
 }

@@ -75,8 +75,15 @@ export const OvertimeBoronganTab: React.FC<OvertimeBoronganTabProps> = ({
           <h2 className="text-sm font-bold text-slate-900 mb-1">
             Biaya &amp; Jam Lembur per Departemen (Hari Kerja vs Hari Libur Nasional)
           </h2>
-          <p className="text-xs text-slate-500 mb-4">
+          <p className="text-xs text-slate-500 mb-1">
             Perbandingan jam lembur dibayar untuk mengidentifikasi unit kerja dengan beban lembur tertinggi
+          </p>
+          <p className="text-xs text-blue-800 font-medium mb-4 tabular-nums">
+            Total Terkonsolidasi: <span className="font-mono font-semibold">{formatIdr(analytics.kpis.totalOvertimeCost)}</span> ·{' '}
+            <span className="font-mono font-semibold">{formatNumber(analytics.kpis.totalOvertimeHoursPaid, 1)} jam</span> dibayar
+            {analytics.kpis.overtimeReconciledCount > 0
+              ? ` (${analytics.kpis.overtimeReconciledCount} baris direkonsiliasi dari sheet LEMBUR)`
+              : ''}
           </p>
           <div className="h-80">
             <ResponsiveContainer width="100%" height="100%">
