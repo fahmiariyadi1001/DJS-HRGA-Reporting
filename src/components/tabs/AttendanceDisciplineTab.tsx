@@ -1,8 +1,9 @@
-import React from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   ResponsiveContainer,
   LineChart,
   Line,
+  ComposedChart,
   BarChart,
   Bar,
   XAxis,
@@ -11,7 +12,7 @@ import {
   Tooltip,
   Legend,
 } from 'recharts';
-import { ShieldAlert, ShieldCheck, AlertTriangle } from 'lucide-react';
+import { ShieldAlert, ShieldCheck, AlertTriangle, ArrowUpDown, ArrowUp, ArrowDown } from 'lucide-react';
 import type { AnalyticsSnapshot } from '../../types/hrga';
 import { formatIdr, formatNumber } from '../../utils/formatters';
 
@@ -20,16 +21,106 @@ interface AttendanceDisciplineTabProps {
   onSelectEmployee: (nik: string) => void;
 }
 
+type DeptAttendanceSortKey =
+  | 'department'
+  | 'employeeCount'
+  | 'targetWorkDays'
+  | 'actualWorkDays'
+  | 'attendancePct'
+  | 'shift1'
+  | 'shift2'
+  | 'shift3'
+  | 'ct'
+  | 'sd'
+  | 's'
+  | 'i'
+  | 'a'
+  | 'kk'
+  | 'totalPotonganDays';
+
 export const AttendanceDisciplineTab: React.FC<AttendanceDisciplineTabProps> = ({
   analytics,
   onSelectEmployee,
 }) => {
+  const [shiftViewMode, setShiftViewMode] = useState<'SUMMARY' | 'SUBGROUP'>('SUMMARY');
+  const [sortKey, setSortKey] = useState<DeptAttendanceSortKey>('employeeCount');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
+
   const shiftData = [
     { name: 'Shift 1 (Pagi)', hari: analytics.shiftDistribution.shift1 },
     { name: 'Shift 2 (Siang)', hari: analytics.shiftDistribution.shift2 },
     { name: 'Shift 3 (Malam)', hari: analytics.shiftDistribution.shift3 },
     { name: '½ Hari (D)', hari: analytics.shiftDistribution.halfDay },
   ];
+
+  const handleSort = (key: DeptAttendanceSortKey) => {
+    if (sortKey === key) {
+      setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setSortKey(key);
+      setSortDir(key === 'department' ? 'asc' : 'desc');
+    }
+  };
+
+  const sortedDepartmentAttendance = useMemo(() => {
+    const rows = [...analytics.departmentAttendance];
+    rows.sort((a, b) => {
+      const valA = a[sortKey];
+      const valB = b[sortKey];
+      if (typeof valA === 'string' && typeof valB === 'string') {
+        return sortDir === 'asc' ? valA.localeCompare(valB) : valB.localeCompare(valA);
+      }
+      const numA = Number(valA);
+      const numB = Number(valB);
+      return sortDir === 'asc' ? numA - numB : numB - numA;
+    });
+    return rows;
+  }, [analytics.departmentAttendance, sortKey, sortDir]);
+
+  const deptAttendanceTotals = useMemo(() => {
+    const rows = analytics.departmentAttendance;
+    const employeeCount = rows.reduce((s, r) => s + r.employeeCount, 0);
+    const targetWorkDays = rows.reduce((s, r) => s + r.targetWorkDays, 0);
+    const actualWorkDays = rows.reduce((s, r) => s + r.actualWorkDays, 0);
+    const attendancePct =
+      targetWorkDays > 0
+        ? Number(((actualWorkDays / targetWorkDays) * 100).toFixed(2))
+        : rows.length > 0
+          ? Number((rows.reduce((s, r) => s + r.attendancePct, 0) / rows.length).toFixed(2))
+          : 0;
+    return {
+      employeeCount,
+      targetWorkDays,
+      actualWorkDays,
+      attendancePct,
+      shift1: rows.reduce((s, r) => s + r.shift1, 0),
+      shift2: rows.reduce((s, r) => s + r.shift2, 0),
+      shift3: rows.reduce((s, r) => s + r.shift3, 0),
+      ct: rows.reduce((s, r) => s + r.ct, 0),
+      sd: rows.reduce((s, r) => s + r.sd, 0),
+      s: rows.reduce((s, r) => s + r.s, 0),
+      i: rows.reduce((s, r) => s + r.i, 0),
+      a: rows.reduce((s, r) => s + r.a, 0),
+      kk: rows.reduce((s, r) => s + r.kk, 0),
+      totalPotonganDays: rows.reduce((s, r) => s + r.totalPotonganDays, 0),
+    };
+  }, [analytics.departmentAttendance]);
+
+  const activeShiftRows =
+    shiftViewMode === 'SUMMARY' ? analytics.groupAttendance : analytics.groupAttendanceSubgroups;
+
+  const hasSubgroups =
+    analytics.groupAttendanceSubgroups.length > analytics.groupAttendance.length ||
+    analytics.groupAttendanceSubgroups.some((s) => s.subGroup !== 'Reguler' && s.subGroup !== '');
+
+  const renderSortIcon = (key: DeptAttendanceSortKey) => {
+    if (sortKey !== key) return <ArrowUpDown className="w-3 h-3 text-slate-400 shrink-0" />;
+    return sortDir === 'asc' ? (
+      <ArrowUp className="w-3 h-3 text-blue-700 shrink-0" />
+    ) : (
+      <ArrowDown className="w-3 h-3 text-blue-700 shrink-0" />
+    );
+  };
 
   return (
     <div className="space-y-6">
@@ -80,16 +171,267 @@ export const AttendanceDisciplineTab: React.FC<AttendanceDisciplineTabProps> = (
         </section>
       </div>
 
+      {/* Prominent Section: Statistik & Rekapitulasi Kehadiran per Departemen */}
+      <section className="bg-white border border-slate-200 rounded-lg p-5 space-y-5">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="text-base font-bold text-slate-900">
+              Statistik &amp; Rekapitulasi Kehadiran per Departemen
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Perbandingan tingkat kehadiran (%) dan total ketidakhadiran per departemen sesuai Master Database Karyawan
+            </p>
+          </div>
+          <span className="text-xs font-mono text-slate-600 tabular-nums">
+            {analytics.departmentAttendance.length} departemen aktif
+          </span>
+        </div>
+
+        {/* Grouped Bar Chart: % Kehadiran vs Total Ketidakhadiran */}
+        <div className="h-72">
+          <ResponsiveContainer width="100%" height="100%">
+            <ComposedChart data={analytics.departmentAttendance} margin={{ top: 8, right: 16, left: 4, bottom: 12 }}>
+              <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+              <XAxis
+                dataKey="department"
+                tick={{ fontSize: 11, fill: '#334155' }}
+                interval={0}
+                angle={analytics.departmentAttendance.length > 7 ? -20 : 0}
+                textAnchor={analytics.departmentAttendance.length > 7 ? 'end' : 'middle'}
+                height={analytics.departmentAttendance.length > 7 ? 56 : 32}
+              />
+              <YAxis
+                yAxisId="left"
+                domain={[0, 100]}
+                unit="%"
+                tick={{ fontSize: 11, fill: '#1d4ed8' }}
+              />
+              <YAxis
+                yAxisId="right"
+                orientation="right"
+                tick={{ fontSize: 11, fill: '#dc2626' }}
+              />
+              <Tooltip
+                formatter={(val, name) =>
+                  String(name).includes('%')
+                    ? `${Number(val ?? 0).toFixed(2)}%`
+                    : `${formatNumber(Number(val ?? 0))} hari`
+                }
+              />
+              <Legend wrapperStyle={{ fontSize: '12px' }} />
+              <Bar
+                yAxisId="left"
+                dataKey="attendancePct"
+                name="% Kehadiran"
+                fill="#1d4ed8"
+                radius={[3, 3, 0, 0]}
+                maxBarSize={32}
+              />
+              <Bar
+                yAxisId="right"
+                dataKey="totalAbsenceDays"
+                name="Total Ketidakhadiran (Hari)"
+                fill="#dc2626"
+                radius={[3, 3, 0, 0]}
+                maxBarSize={32}
+              />
+            </ComposedChart>
+          </ResponsiveContainer>
+        </div>
+
+        {/* Sortable 15-Column Summary Table */}
+        <div className="overflow-x-auto border border-slate-200 rounded-md">
+          <table className="w-full text-xs text-left tabular-nums">
+            <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+              <tr>
+                {(
+                  [
+                    { key: 'department', label: 'Departemen', align: 'left' },
+                    { key: 'employeeCount', label: 'Jumlah Karyawan', align: 'right' },
+                    { key: 'targetWorkDays', label: 'Target Hari Kerja', align: 'right' },
+                    { key: 'actualWorkDays', label: 'Actual Hari Kerja', align: 'right' },
+                    { key: 'attendancePct', label: '% Kehadiran', align: 'right' },
+                    { key: 'shift1', label: 'Shift 1', align: 'right' },
+                    { key: 'shift2', label: 'Shift 2', align: 'right' },
+                    { key: 'shift3', label: 'Shift 3', align: 'right' },
+                    { key: 'ct', label: 'Cuti (CT)', align: 'right' },
+                    { key: 'sd', label: 'Sakit Dokter (SD)', align: 'right' },
+                    { key: 's', label: 'Sakit Potong (S)', align: 'right' },
+                    { key: 'i', label: 'Izin (I)', align: 'right' },
+                    { key: 'a', label: 'Alpa (A)', align: 'right' },
+                    { key: 'kk', label: 'Kecelakaan Kerja (KK)', align: 'right' },
+                    { key: 'totalPotonganDays', label: 'Total Hari Potongan', align: 'right' },
+                  ] as Array<{ key: DeptAttendanceSortKey; label: string; align: 'left' | 'right' }>
+                ).map((col) => (
+                  <th
+                    key={col.key}
+                    className={`py-2.5 px-2.5 font-semibold whitespace-nowrap ${
+                      col.align === 'right' ? 'text-right' : 'text-left'
+                    } ${col.key === 'department' ? 'sticky left-0 z-10 bg-slate-50 border-r border-slate-200' : ''}`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handleSort(col.key)}
+                      className={`inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer ${
+                        col.align === 'right' ? 'justify-end' : 'justify-start'
+                      }`}
+                    >
+                      <span>{col.label}</span>
+                      {renderSortIcon(col.key)}
+                    </button>
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {sortedDepartmentAttendance.map((row) => (
+                <tr key={row.department} className="group hover:bg-slate-50">
+                  <td className="py-2 px-2.5 font-semibold text-slate-900 whitespace-nowrap sticky left-0 z-10 bg-white group-hover:bg-slate-50 border-r border-slate-100">
+                    {row.department}
+                  </td>
+                  <td className="py-2 px-2.5 text-right font-mono">{formatNumber(row.employeeCount)}</td>
+                  <td className="py-2 px-2.5 text-right font-mono">{formatNumber(row.targetWorkDays)}</td>
+                  <td className="py-2 px-2.5 text-right font-mono">{formatNumber(row.actualWorkDays)}</td>
+                  <td
+                    className={`py-2 px-2.5 text-right font-mono font-semibold ${
+                      row.attendancePct < 92 ? 'text-amber-700' : 'text-slate-900'
+                    }`}
+                  >
+                    {row.attendancePct.toFixed(2)}%
+                  </td>
+                  <td className="py-2 px-2.5 text-right font-mono">{formatNumber(row.shift1)}</td>
+                  <td className="py-2 px-2.5 text-right font-mono">{formatNumber(row.shift2)}</td>
+                  <td className="py-2 px-2.5 text-right font-mono">{formatNumber(row.shift3)}</td>
+                  <td className="py-2 px-2.5 text-right font-mono">{formatNumber(row.ct)}</td>
+                  <td className="py-2 px-2.5 text-right font-mono">{formatNumber(row.sd)}</td>
+                  <td className="py-2 px-2.5 text-right font-mono">{formatNumber(row.s)}</td>
+                  <td className="py-2 px-2.5 text-right font-mono">{formatNumber(row.i)}</td>
+                  <td
+                    className={`py-2 px-2.5 text-right font-mono font-semibold ${
+                      row.a > 0 ? 'text-red-700' : 'text-slate-700'
+                    }`}
+                  >
+                    {formatNumber(row.a)}
+                  </td>
+                  <td
+                    className={`py-2 px-2.5 text-right font-mono font-semibold ${
+                      row.kk > 0 ? 'text-red-700' : 'text-slate-700'
+                    }`}
+                  >
+                    {formatNumber(row.kk)}
+                  </td>
+                  <td className="py-2 px-2.5 text-right font-mono font-semibold text-slate-900">
+                    {formatNumber(row.totalPotonganDays)}
+                  </td>
+                </tr>
+              ))}
+              {sortedDepartmentAttendance.length === 0 && (
+                <tr>
+                  <td colSpan={15} className="py-8 text-center text-slate-400">
+                    Tidak ada data kehadiran departemen pada filter periode ini.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+            {sortedDepartmentAttendance.length > 0 && (
+              <tfoot className="bg-slate-50 border-t-2 border-slate-200 font-semibold text-slate-900">
+                <tr>
+                  <td className="py-2.5 px-2.5 whitespace-nowrap sticky left-0 z-10 bg-slate-50 border-r border-slate-200">
+                    Total / Rata-rata
+                  </td>
+                  <td className="py-2.5 px-2.5 text-right font-mono">
+                    {formatNumber(deptAttendanceTotals.employeeCount)}
+                  </td>
+                  <td className="py-2.5 px-2.5 text-right font-mono">
+                    {formatNumber(deptAttendanceTotals.targetWorkDays)}
+                  </td>
+                  <td className="py-2.5 px-2.5 text-right font-mono">
+                    {formatNumber(deptAttendanceTotals.actualWorkDays)}
+                  </td>
+                  <td className="py-2.5 px-2.5 text-right font-mono text-blue-800">
+                    {deptAttendanceTotals.attendancePct.toFixed(2)}%
+                  </td>
+                  <td className="py-2.5 px-2.5 text-right font-mono">
+                    {formatNumber(deptAttendanceTotals.shift1)}
+                  </td>
+                  <td className="py-2.5 px-2.5 text-right font-mono">
+                    {formatNumber(deptAttendanceTotals.shift2)}
+                  </td>
+                  <td className="py-2.5 px-2.5 text-right font-mono">
+                    {formatNumber(deptAttendanceTotals.shift3)}
+                  </td>
+                  <td className="py-2.5 px-2.5 text-right font-mono">
+                    {formatNumber(deptAttendanceTotals.ct)}
+                  </td>
+                  <td className="py-2.5 px-2.5 text-right font-mono">
+                    {formatNumber(deptAttendanceTotals.sd)}
+                  </td>
+                  <td className="py-2.5 px-2.5 text-right font-mono">
+                    {formatNumber(deptAttendanceTotals.s)}
+                  </td>
+                  <td className="py-2.5 px-2.5 text-right font-mono">
+                    {formatNumber(deptAttendanceTotals.i)}
+                  </td>
+                  <td className="py-2.5 px-2.5 text-right font-mono text-red-700">
+                    {formatNumber(deptAttendanceTotals.a)}
+                  </td>
+                  <td className="py-2.5 px-2.5 text-right font-mono text-red-700">
+                    {formatNumber(deptAttendanceTotals.kk)}
+                  </td>
+                  <td className="py-2.5 px-2.5 text-right font-mono">
+                    {formatNumber(deptAttendanceTotals.totalPotonganDays)}
+                  </td>
+                </tr>
+              </tfoot>
+            )}
+          </table>
+        </div>
+      </section>
+
       {/* Row 2: Group A/B/C Comparison + K3 Safety Log */}
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
         <section className="bg-white border border-slate-200 rounded-lg p-5">
-          <h2 className="text-sm font-bold text-slate-900 mb-1">Perbandingan Performa Grup Shift (A / B / C)</h2>
-          <p className="text-xs text-slate-500 mb-4">Kehadiran, Alpa, Sakit, Izin, dan K3 per regu shift</p>
+          <div className="flex flex-wrap items-start justify-between gap-2 mb-3">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900">Perbandingan Performa Grup Shift (A / B / C)</h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Hanya regu shift A, B, dan C (entri non-shift seperti Admin, OPEX, GA, Engineering dikecualikan)
+              </p>
+            </div>
+            {hasSubgroups && (
+              <div className="inline-flex rounded-md border border-slate-200 bg-slate-50 p-0.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setShiftViewMode('SUMMARY')}
+                  className={`px-2.5 py-1 rounded font-medium cursor-pointer transition-colors ${
+                    shiftViewMode === 'SUMMARY'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Total A / B / C
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShiftViewMode('SUBGROUP')}
+                  className={`px-2.5 py-1 rounded font-medium cursor-pointer transition-colors ${
+                    shiftViewMode === 'SUBGROUP'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Rincian Sub-Grup
+                </button>
+              </div>
+            )}
+          </div>
           <div className="overflow-x-auto border border-slate-200 rounded-md">
             <table className="w-full text-xs text-left tabular-nums">
               <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
                 <tr>
-                  <th className="py-2 px-3 font-semibold">Grup</th>
+                  <th className="py-2 px-3 font-semibold">
+                    {shiftViewMode === 'SUMMARY' ? 'Grup Shift' : 'Sub-Grup Shift'}
+                  </th>
                   <th className="py-2 px-3 font-semibold text-right">Karyawan</th>
                   <th className="py-2 px-3 font-semibold text-right">% Hadir</th>
                   <th className="py-2 px-3 font-semibold text-right">Alpa (A)</th>
@@ -99,7 +441,7 @@ export const AttendanceDisciplineTab: React.FC<AttendanceDisciplineTabProps> = (
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {analytics.groupAttendance.map((g) => (
+                {activeShiftRows.map((g) => (
                   <tr key={g.grup} className="hover:bg-slate-50">
                     <td className="py-2 px-3 font-semibold text-slate-900">{g.grup}</td>
                     <td className="py-2 px-3 text-right font-mono">{g.headcount}</td>
@@ -116,6 +458,13 @@ export const AttendanceDisciplineTab: React.FC<AttendanceDisciplineTabProps> = (
                     </td>
                   </tr>
                 ))}
+                {activeShiftRows.length === 0 && (
+                  <tr>
+                    <td colSpan={7} className="py-6 text-center text-slate-400">
+                      Tidak ada data regu shift A / B / C pada filter ini.
+                    </td>
+                  </tr>
+                )}
               </tbody>
             </table>
           </div>
@@ -173,7 +522,8 @@ export const AttendanceDisciplineTab: React.FC<AttendanceDisciplineTabProps> = (
                         </button>
                       </td>
                       <td className="py-2 px-3 text-slate-700">
-                        {log.department} · Grup {log.grup}
+                        {log.department}
+                        {log.grup ? ` · Grup ${log.grup}` : ''}
                       </td>
                       <td className="py-2 px-3 text-right font-mono font-bold text-red-700">
                         {log.kkDays} hr
@@ -187,20 +537,20 @@ export const AttendanceDisciplineTab: React.FC<AttendanceDisciplineTabProps> = (
         </section>
       </div>
 
-      {/* Department Absenteeism Breakdown Chart */}
+      {/* Department Absenteeism Breakdown Chart (Horizontal with 140px Y-axis width) */}
       <section className="bg-white border border-slate-200 rounded-lg p-5">
         <h2 className="text-sm font-bold text-slate-900 mb-1">
-          Rincian Ketidakhadiran per Departemen (SD, S, I, A, CT, ½ Hari)
+          Rincian Ketidakhadiran per Departemen (SD, S, I, A, CT)
         </h2>
         <p className="text-xs text-slate-500 mb-4">
-          Perbandingan hari sakit dokter (SD), sakit tanpa surat (S), izin (I), alpa (A), cuti (CT), dan setengah hari (D)
+          Perbandingan hari sakit dokter (SD), sakit tanpa surat (S), izin (I), alpa (A), dan cuti (CT) per departemen Master DB
         </p>
-        <div className="h-72">
+        <div style={{ height: Math.max(280, analytics.departmentAbsenteeism.length * 34 + 60) }}>
           <ResponsiveContainer width="100%" height="100%">
-            <BarChart data={analytics.departmentAbsenteeism}>
+            <BarChart data={analytics.departmentAbsenteeism} layout="vertical" margin={{ left: 12, right: 16 }}>
               <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-              <XAxis dataKey="department" tick={{ fontSize: 11, fill: '#475569' }} />
-              <YAxis tick={{ fontSize: 11, fill: '#475569' }} />
+              <XAxis type="number" tick={{ fontSize: 11, fill: '#475569' }} />
+              <YAxis dataKey="department" type="category" width={140} tick={{ fontSize: 11, fill: '#334155' }} />
               <Tooltip />
               <Legend wrapperStyle={{ fontSize: '12px' }} />
               <Bar dataKey="a" name="Alpa (A)" stackId="abs" fill="#dc2626" />

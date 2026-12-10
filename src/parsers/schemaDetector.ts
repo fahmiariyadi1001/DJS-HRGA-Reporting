@@ -1,4 +1,262 @@
-import type { EmploymentStatus, JobClassification, GenericExtraSheet } from '../types/hrga';
+import type {
+  EmploymentStatus,
+  JobClassification,
+  GenericExtraSheet,
+  MasterDatabaseDataset,
+  MasterEmployee,
+} from '../types/hrga';
+
+export const UNREGISTERED_DB_LABEL = 'Belum Terdaftar di DB' as const;
+
+export const CANONICAL_STATUS_ORDER: EmploymentStatus[] = [
+  'PERMANENT',
+  'PKWT',
+  'PKHL',
+  'MAGANG',
+  'BORONGAN',
+];
+
+const DEPARTMENT_ALIAS_MAP: Record<string, string> = {
+  PRD: 'PRODUKSI',
+  PROD: 'PRODUKSI',
+  PRODUCTION: 'PRODUKSI',
+  PRODUKSI: 'PRODUKSI',
+  QC: 'QSHE',
+  QA: 'QSHE',
+  'QC/QA': 'QSHE',
+  'QC / QA': 'QSHE',
+  QUALITY: 'QSHE',
+  'QUALITY CONTROL': 'QSHE',
+  QHSE: 'QSHE',
+  QSHE: 'QSHE',
+  HSE: 'QSHE',
+  SALES: 'MARKETING',
+  'SALES & MARKETING': 'MARKETING',
+  'SALES AND MARKETING': 'MARKETING',
+  'SALES/MARKETING': 'MARKETING',
+  MKT: 'MARKETING',
+  MARKETING: 'MARKETING',
+  'R&D': 'RND',
+  'R & D': 'RND',
+  RND: 'RND',
+  'RESEARCH & DEVELOPMENT': 'RND',
+  GA: 'HRGA',
+  HR: 'HRGA',
+  HRD: 'HRGA',
+  'HR & GA': 'HRGA',
+  'HR/GA': 'HRGA',
+  'HR GA': 'HRGA',
+  HRGA: 'HRGA',
+  'GENERAL AFFAIR': 'HRGA',
+  ENG: 'ENGINEERING',
+  ENGINEERING: 'ENGINEERING',
+  MAINTENANCE: 'ENGINEERING',
+  MTC: 'ENGINEERING',
+  'MAINTENANCE & UTILITY': 'ENGINEERING',
+  UTILITY: 'ENGINEERING',
+  MPC: 'MPC',
+  'MPC / GUDANG': 'MPC',
+  GUDANG: 'MPC',
+  WAREHOUSE: 'MPC',
+  WH: 'MPC',
+  PPIC: 'PPIC',
+  PURC: 'PURCHASING',
+  PURCHASING: 'PURCHASING',
+  PROCUREMENT: 'PURCHASING',
+  FAT: 'FAT',
+  'FAT / OFFICE': 'FAT',
+  FINANCE: 'FAT',
+  ACCOUNTING: 'FAT',
+  'FINANCE & ACCOUNTING': 'FAT',
+  MGMT: 'MANAGEMENT',
+  MGT: 'MANAGEMENT',
+  MANAGEMENT: 'MANAGEMENT',
+  MANAJEMEN: 'MANAGEMENT',
+  DIREKSI: 'MANAGEMENT',
+};
+
+const INVALID_DEPT_PATTERNS = [
+  /^\d+([.,/-]\d+)*$/, // pure numeric values like "1", "2"
+  /^DEPT\.?$/i,
+  /^DEPARTEMEN$/i,
+  /^DEPARTMENT$/i,
+  /^NO\.?$/i,
+  /^NAMA$/i,
+  /^TOTAL$/i,
+  /^UMUM$/i,
+  /^(JL\.?|JALAN|KP\.?|KAMPUNG|RT\.?\s*\d|RW\.?\s*\d|KEL\.?|KEC\.?|KAB\.?|KOTA\s)/i,
+];
+
+const WORK_SECTION_NOISE_PATTERNS = [
+  /\bBUBUT\b/i,
+  /\bGILING\b/i,
+  /\bMIXING\b/i,
+  /\bCRUSHER\b/i,
+  /\bPACKING\b/i,
+  /\bPRINTING\b/i,
+  /\bWORKSHOP\b/i,
+  /\bSORTIR\b/i,
+  /\bOPERATOR\b/i,
+  /\bFORKLIFT\b/i,
+  /\bCHILLER\b/i,
+  /\bSECURITY\b/i,
+];
+
+export function isInvalidDepartmentString(raw: string): boolean {
+  const clean = normalizeCellString(raw);
+  if (!clean || clean === '-' || clean.toLowerCase() === 'n/a') return true;
+  if (clean.length > 36) return true;
+  if (INVALID_DEPT_PATTERNS.some((rx) => rx.test(clean))) return true;
+  if (clean.includes(',') && /\d/.test(clean)) return true; // address text
+  return false;
+}
+
+export function normalizeMasterDepartment(raw: string): string {
+  const clean = normalizeCellString(raw);
+  if (isInvalidDepartmentString(clean)) return '';
+  return clean.toUpperCase();
+}
+
+export function extractMasterCatalogs(masterDb: MasterDatabaseDataset | null): {
+  departments: Set<string>;
+  statuses: Set<EmploymentStatus>;
+} {
+  const departments = new Set<string>();
+  const statuses = new Set<EmploymentStatus>();
+  if (!masterDb) return { departments, statuses };
+
+  const allMaster = [...masterDb.activeEmployees, ...masterDb.resignedEmployees];
+  for (const emp of allMaster) {
+    const dept = normalizeMasterDepartment(emp.department);
+    if (dept && dept !== UNREGISTERED_DB_LABEL.toUpperCase()) {
+      departments.add(dept);
+    }
+    const st = normalizeEmploymentStatus(emp.employmentStatus);
+    if (st !== UNREGISTERED_DB_LABEL) {
+      statuses.add(st);
+    }
+  }
+  return { departments, statuses };
+}
+
+export function resolveDepartmentSSoT(
+  rawDept: string,
+  masterEmp: MasterEmployee | undefined,
+  canonicalDepartments: Set<string>
+): string {
+  // 1. Exclusive Single Source of Truth: Matched employee in Master DB always overrides monthly reports
+  if (masterEmp) {
+    const masterDept = normalizeMasterDepartment(masterEmp.department);
+    if (masterDept && masterDept !== UNREGISTERED_DB_LABEL.toUpperCase()) {
+      return masterDept;
+    }
+  }
+
+  // 2. Unmatched worker: validate, apply known alias map, and enforce Master DB canonical catalog
+  const clean = normalizeCellString(rawDept);
+  if (isInvalidDepartmentString(clean)) {
+    return UNREGISTERED_DB_LABEL;
+  }
+
+  const upper = clean.toUpperCase();
+
+  // Direct match against canonical Master DB departments
+  if (canonicalDepartments.has(upper)) {
+    return upper;
+  }
+
+  // Discard work sections (e.g. BUBUT, GILING & MIXING B) unless explicitly present in Master DB above
+  if (WORK_SECTION_NOISE_PATTERNS.some((rx) => rx.test(upper))) {
+    return UNREGISTERED_DB_LABEL;
+  }
+
+  // Normalize known department aliases (PRD -> PRODUKSI, QC/QA -> QSHE, SALES -> MARKETING, R&D -> RND, GA -> HRGA)
+  const compactKey = upper.replace(/\s+/g, ' ').trim();
+  const aliased = DEPARTMENT_ALIAS_MAP[compactKey] || DEPARTMENT_ALIAS_MAP[compactKey.replace(/\s*\/\s*/g, '/')];
+  if (aliased) {
+    if (canonicalDepartments.size === 0 || canonicalDepartments.has(aliased)) {
+      return aliased;
+    }
+  }
+
+  // If Master DB is loaded, strictly reject anything outside Master DB canonical departments
+  if (canonicalDepartments.size > 0) {
+    return UNREGISTERED_DB_LABEL;
+  }
+
+  return upper;
+}
+
+export function resolveEmploymentStatusSSoT(
+  rawStatus: string,
+  masterEmp: MasterEmployee | undefined,
+  canonicalStatuses: Set<EmploymentStatus>
+): EmploymentStatus {
+  // 1. Exclusive Single Source of Truth: Matched employee in Master DB always wins
+  if (masterEmp) {
+    const masterSt = normalizeEmploymentStatus(masterEmp.employmentStatus);
+    if (masterSt !== UNREGISTERED_DB_LABEL) {
+      return masterSt;
+    }
+  }
+
+  // 2. If Master DB is loaded, unmatched workers without Master DB record are grouped under Belum Terdaftar di DB
+  // unless their normalized status exists in Master DB? Wait: Master DB is exclusive SSoT; unmatched workers are Belum Terdaftar di DB
+  if (canonicalStatuses.size > 0) {
+    return UNREGISTERED_DB_LABEL;
+  }
+
+  // Fallback when only monthly reports are loaded without Master DB yet
+  return normalizeEmploymentStatus(rawStatus);
+}
+
+export const SHIFT_GROUP_REGEX = /^[ABC](\b|\s|\()/i;
+
+const SHIFT_SUBGROUP_CANONICAL: Record<string, string> = {
+  operator: 'Operator',
+  mpc: 'MPC',
+  leadershift: 'Leadershift',
+  'leader shift': 'Leadershift',
+  leader: 'Leadershift',
+};
+
+export interface ParsedShiftGroup {
+  isShiftGroup: boolean;
+  baseGroup: 'A' | 'B' | 'C' | null;
+  subGroup: string;
+  normalizedLabel: string;
+}
+
+export function parseShiftGroup(rawGrup: string): ParsedShiftGroup {
+  const clean = normalizeCellString(rawGrup);
+  if (!clean || !SHIFT_GROUP_REGEX.test(clean)) {
+    return { isShiftGroup: false, baseGroup: null, subGroup: '', normalizedLabel: '' };
+  }
+
+  const baseGroup = clean[0].toUpperCase() as 'A' | 'B' | 'C';
+  const restRaw = clean.slice(1).trim();
+  const restClean = restRaw.replace(/^[\s\-–:()]+|[\s\-–:()]+$/g, '').trim();
+
+  if (!restClean) {
+    return {
+      isShiftGroup: true,
+      baseGroup,
+      subGroup: '',
+      normalizedLabel: baseGroup,
+    };
+  }
+
+  const subCanonical =
+    SHIFT_SUBGROUP_CANONICAL[restClean.toLowerCase()] ||
+    restClean.replace(/\b\w/g, (ch) => ch.toUpperCase());
+
+  return {
+    isShiftGroup: true,
+    baseGroup,
+    subGroup: subCanonical,
+    normalizedLabel: `${baseGroup} (${subCanonical})`,
+  };
+}
 
 export const INDONESIAN_MONTHS: Record<string, number> = {
   januari: 1,
@@ -256,14 +514,20 @@ export function normalizeClassification(raw: string): JobClassification {
 
 export function normalizeEmploymentStatus(raw: string): EmploymentStatus {
   const upper = raw.toUpperCase().trim();
-  if (!upper) return 'LAINNYA';
-  if (upper.includes('PKWTT')) return 'PKWTT';
-  if (upper.includes('PERMANENT') || upper.includes('TETAP') || upper.includes('KARTAP')) return 'PERMANENT';
+  if (!upper) return UNREGISTERED_DB_LABEL;
+  if (
+    upper.includes('PERMANENT') ||
+    upper.includes('PKWTT') ||
+    upper.includes('TETAP') ||
+    upper.includes('KARTAP')
+  ) {
+    return 'PERMANENT';
+  }
   if (upper.includes('PKWT') || upper.includes('KONTRAK')) return 'PKWT';
   if (upper.includes('PKHL') || upper.includes('HARIAN')) return 'PKHL';
   if (upper.includes('MAGANG') || upper.includes('INTERN') || upper.includes('PKL')) return 'MAGANG';
   if (upper.includes('BORONGAN') || upper.includes('PIECE')) return 'BORONGAN';
-  return 'LAINNYA';
+  return UNREGISTERED_DB_LABEL;
 }
 
 export function normalizeGender(raw: string): 'L' | 'P' | 'TIDAK DIKETAHUI' {

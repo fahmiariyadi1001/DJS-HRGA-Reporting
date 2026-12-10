@@ -239,12 +239,12 @@ export const ExecutiveOverviewTab: React.FC<ExecutiveOverviewTabProps> = ({
               Segmentasi Direct Labour, Indirect Labour, dan OPEX sesuai Cost Center Kapuk Plant
             </p>
           </div>
-          <div className="h-72">
+          <div className="h-80">
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={analytics.departmentBreakdown} layout="vertical" margin={{ left: 16 }}>
+              <BarChart data={analytics.departmentBreakdown} layout="vertical" margin={{ left: 12, right: 16 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
                 <XAxis type="number" tick={{ fontSize: 11, fill: '#475569' }} />
-                <YAxis dataKey="department" type="category" width={125} tick={{ fontSize: 11, fill: '#334155' }} />
+                <YAxis dataKey="department" type="category" width={140} tick={{ fontSize: 11, fill: '#334155' }} />
                 <Tooltip />
                 <Legend wrapperStyle={{ fontSize: '12px' }} />
                 <Bar dataKey="direct" name="DIRECT LABOUR" stackId="a" fill="#1d4ed8" />

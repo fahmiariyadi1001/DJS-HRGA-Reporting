@@ -109,3 +109,61 @@ test('computeAnalyticsSnapshot excludes FAT zero-salary rows from avg wage, comp
     'Audit_Data_Anomalies',
   ]);
 });
+
+test('computeAnalyticsSnapshot enforces Master DB Department/Status SSoT, Shift Group A/B/C only, and 15-column departmentAttendance', () => {
+  const { masterDb, monthlyReports } = generateDjsKapukSimulationData();
+  const snapshot = computeAnalyticsSnapshot(masterDb, monthlyReports, {}, {
+    periodKey: 'ALL',
+    department: 'ALL',
+    classification: 'ALL',
+    employmentStatus: 'ALL',
+    searchQuery: '',
+  });
+
+  // 1. Department dropdown & charts only contain canonical Master DB depts (+ Belum Terdaftar di DB if unmatched)
+  const masterDeptSet = new Set([
+    ...masterDb.activeEmployees.map((e) => e.department),
+    ...masterDb.resignedEmployees.map((e) => e.department),
+  ]);
+  for (const dept of snapshot.filterOptions.departments) {
+    assert.equal(
+      masterDeptSet.has(dept) || dept === 'Belum Terdaftar di DB',
+      true,
+      `Unexpected department in filterOptions: ${dept}`
+    );
+  }
+  assert.equal(snapshot.filterOptions.departments.includes('BUBUT'), false);
+  assert.equal(snapshot.filterOptions.departments.includes('PRD'), false);
+
+  // 2. Employment Status dropdown & breakdown strictly exclude PKWTT and LAINNYA
+  const statusList = snapshot.filterOptions.statuses as string[];
+  assert.equal(statusList.includes('PKWTT'), false);
+  assert.equal(statusList.includes('LAINNYA'), false);
+  for (const st of snapshot.statusDistribution) {
+    assert.notEqual(st.status, 'PKWTT');
+    assert.notEqual(st.status, 'LAINNYA');
+  }
+
+  // 3. Shift group performance only includes A, B, C (excluding Engineering, OPEX, HRGA, ADMIN, NS, etc.)
+  assert.deepEqual(
+    snapshot.groupAttendance.map((g) => g.baseGroup),
+    ['A', 'B', 'C']
+  );
+  assert.equal(snapshot.groupAttendanceSubgroups.length >= 3, true);
+  for (const sg of snapshot.groupAttendanceSubgroups) {
+    assert.equal(['A', 'B', 'C'].includes(sg.baseGroup), true);
+  }
+
+  // 4. Department Attendance 15-column aggregation matches total attendance records
+  assert.equal(snapshot.departmentAttendance.length >= 5, true);
+  const produksiRow = snapshot.departmentAttendance.find((d) => d.department === 'PRODUKSI');
+  assert.ok(produksiRow, 'Expected PRODUKSI row in departmentAttendance');
+  assert.equal(produksiRow.employeeCount > 0, true);
+  assert.equal(produksiRow.targetWorkDays >= produksiRow.actualWorkDays, true);
+  assert.equal(produksiRow.attendancePct > 0 && produksiRow.attendancePct <= 100, true);
+  assert.equal(
+    produksiRow.totalAbsenceDays,
+    produksiRow.ct + produksiRow.sd + produksiRow.s + produksiRow.i + produksiRow.a + produksiRow.kk
+  );
+});
+

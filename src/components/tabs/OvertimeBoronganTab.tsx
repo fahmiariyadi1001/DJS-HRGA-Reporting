@@ -78,12 +78,12 @@ export const OvertimeBoronganTab: React.FC<OvertimeBoronganTabProps> = ({
           <p className="text-xs text-slate-500 mb-4">
             Perbandingan jam lembur dibayar untuk mengidentifikasi unit kerja dengan beban lembur tertinggi
           </p>
-          <div className="h-72">
+          <div className="h-80">
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={analytics.overtimeByDept}>
+              <BarChart data={analytics.overtimeByDept} layout="vertical" margin={{ left: 12, right: 16 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                <XAxis dataKey="department" tick={{ fontSize: 11, fill: '#475569' }} />
-                <YAxis tick={{ fontSize: 11, fill: '#475569' }} />
+                <XAxis type="number" tick={{ fontSize: 11, fill: '#475569' }} />
+                <YAxis dataKey="department" type="category" width={140} tick={{ fontSize: 11, fill: '#334155' }} />
                 <Tooltip />
                 <Legend wrapperStyle={{ fontSize: '12px' }} />
                 <Bar dataKey="hariKerjaHours" name="Jam Hari Kerja" stackId="ot" fill="#1d4ed8" />

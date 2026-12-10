@@ -14,10 +14,12 @@ import {
   normalizeEmploymentStatus,
   normalizeGender,
   normalizeHeaderKey,
+  normalizeMasterDepartment,
   normalizeNik,
   parseDateToIso,
   parseGenericExtraSheet,
   parseNumeric,
+  UNREGISTERED_DB_LABEL,
 } from './schemaDetector';
 
 const MASTER_FIELD_ALIASES: Record<string, string[]> = {
@@ -235,7 +237,7 @@ function parseEmployeeSheet(
       jobClassification: normalizeClassification(normalizeCellString(getCell('jobClassification'))),
       workSection: normalizeCellString(getCell('workSection')),
       jobPosition: normalizeCellString(getCell('jobPosition')) || 'Operator',
-      department: normalizeCellString(getCell('department')) || 'Umum',
+      department: normalizeMasterDepartment(normalizeCellString(getCell('department'))) || UNREGISTERED_DB_LABEL,
       costCenter: normalizeCellString(getCell('costCenter')),
       joinDate,
       lengthOfServiceYears,

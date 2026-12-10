@@ -20,6 +20,12 @@ import type {
 } from './types/hrga';
 import { parseMasterDatabaseFile } from './parsers/databaseParser';
 import { parseSalaryReportFile } from './parsers/salaryReportParser';
+import {
+  extractMasterCatalogs,
+  resolveDepartmentSSoT,
+  resolveEmploymentStatusSSoT,
+} from './parsers/schemaDetector';
+import { resolveCanonicalNik } from './engine/reconciliationEngine';
 import { computeAnalyticsSnapshot } from './engine/analyticsEngine';
 import { generateExecutiveAnnualReport } from './services/geminiAnalyst';
 import { generateDjsKapukSimulationData } from './utils/simulationDataset';
@@ -230,18 +236,34 @@ export default function App() {
   );
 
   const filteredOvertimeRecords = useMemo(() => {
+    const { departments: canonicalDepartments, statuses: canonicalStatuses } = extractMasterCatalogs(masterDb);
+    const masterByNik = new Map(
+      [...(masterDb?.activeEmployees ?? []), ...(masterDb?.resignedEmployees ?? [])].map((e) => [
+        resolveCanonicalNik(e.employeeCode, nikAliases),
+        e,
+      ])
+    );
     const activeReports =
       filters.periodKey === 'ALL'
         ? monthlyReports
         : monthlyReports.filter((r) => r.periodKey === filters.periodKey);
     return activeReports.flatMap((r) =>
-      r.overtimeRecords.filter((o) => {
-        if (filters.department !== 'ALL' && o.department !== filters.department) return false;
-        if (filters.employmentStatus !== 'ALL' && o.status !== filters.employmentStatus) return false;
-        return true;
-      })
+      r.overtimeRecords
+        .map((o) => {
+          const m = masterByNik.get(resolveCanonicalNik(o.nik, nikAliases));
+          return {
+            ...o,
+            department: resolveDepartmentSSoT(o.department, m, canonicalDepartments),
+            status: resolveEmploymentStatusSSoT(o.status, m, canonicalStatuses),
+          };
+        })
+        .filter((o) => {
+          if (filters.department !== 'ALL' && o.department !== filters.department) return false;
+          if (filters.employmentStatus !== 'ALL' && o.status !== filters.employmentStatus) return false;
+          return true;
+        })
     );
-  }, [monthlyReports, filters]);
+  }, [masterDb, monthlyReports, nikAliases, filters]);
 
   const executiveReport = useMemo(() => {
     void reportVersion;

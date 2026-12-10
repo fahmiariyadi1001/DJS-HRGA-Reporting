@@ -194,3 +194,99 @@ test('parseSalaryReportWorkbook parses dual-table PAYROLL, Overall Cost variance
   assert.equal(parsed.boronganProduksi[0].totalAmount, 310000);
   assert.equal(parsed.boronganProduksi[0].activeDays, 2);
 });
+
+test('parseShiftGroup accepts only Shift Regu A/B/C with optional sub-groups and excludes all non-shift labels', async () => {
+  const { parseShiftGroup } = await import('./schemaDetector');
+
+  assert.deepEqual(parseShiftGroup('A'), {
+    isShiftGroup: true,
+    baseGroup: 'A',
+    subGroup: '',
+    normalizedLabel: 'A',
+  });
+  assert.deepEqual(parseShiftGroup('B'), {
+    isShiftGroup: true,
+    baseGroup: 'B',
+    subGroup: '',
+    normalizedLabel: 'B',
+  });
+  assert.deepEqual(parseShiftGroup('C'), {
+    isShiftGroup: true,
+    baseGroup: 'C',
+    subGroup: '',
+    normalizedLabel: 'C',
+  });
+  assert.deepEqual(parseShiftGroup('a (operator)'), {
+    isShiftGroup: true,
+    baseGroup: 'A',
+    subGroup: 'Operator',
+    normalizedLabel: 'A (Operator)',
+  });
+  assert.deepEqual(parseShiftGroup('B (MPC)'), {
+    isShiftGroup: true,
+    baseGroup: 'B',
+    subGroup: 'MPC',
+    normalizedLabel: 'B (MPC)',
+  });
+  assert.deepEqual(parseShiftGroup('C (Leadershift)'), {
+    isShiftGroup: true,
+    baseGroup: 'C',
+    subGroup: 'Leadershift',
+    normalizedLabel: 'C (Leadershift)',
+  });
+
+  const nonShiftValues = [
+    'Engineering', 'OPEX', 'PPIC', 'GA', 'MPC', 'ADMIN', 'ADM MPC',
+    'WORKSHOP', 'HRGA', 'R&D', 'SALES', 'NS', 'printing', 'NON-SHIFT', '',
+  ];
+  for (const val of nonShiftValues) {
+    assert.equal(parseShiftGroup(val).isShiftGroup, false, `Expected non-shift value "${val}" to be excluded`);
+  }
+});
+
+test('resolveDepartmentSSoT and resolveEmploymentStatusSSoT enforce Master DB as Single Source of Truth', async () => {
+  const {
+    resolveDepartmentSSoT,
+    resolveEmploymentStatusSSoT,
+    normalizeEmploymentStatus,
+    UNREGISTERED_DB_LABEL,
+  } = await import('./schemaDetector');
+
+  const validDepts = new Set([
+    'PRODUKSI', 'MPC', 'ENGINEERING', 'PPIC', 'QSHE',
+    'HRGA', 'MARKETING', 'PURCHASING', 'MANAGEMENT', 'RND', 'FAT',
+  ]);
+  const validStatuses = new Set<'PERMANENT' | 'PKWT' | 'PKHL' | 'MAGANG' | 'BORONGAN'>([
+    'PERMANENT', 'PKWT', 'PKHL', 'MAGANG', 'BORONGAN',
+  ]);
+
+  const masterEng = { department: 'ENGINEERING', employmentStatus: 'PERMANENT' } as never;
+  const masterProd = { department: 'PRODUKSI', employmentStatus: 'PKWT' } as never;
+
+  // Matched Master DB employee ALWAYS overrides raw monthly department & status
+  assert.equal(resolveDepartmentSSoT('PRD', masterEng, validDepts), 'ENGINEERING');
+  assert.equal(resolveDepartmentSSoT('BUBUT', masterProd, validDepts), 'PRODUKSI');
+  assert.equal(resolveEmploymentStatusSSoT('PKHL', masterEng, validStatuses), 'PERMANENT');
+
+  // Unmatched worker normalizes known aliases to canonical Master DB departments
+  assert.equal(resolveDepartmentSSoT('PRD', undefined, validDepts), 'PRODUKSI');
+  assert.equal(resolveDepartmentSSoT('QC / QA', undefined, validDepts), 'QSHE');
+  assert.equal(resolveDepartmentSSoT('SALES & MARKETING', undefined, validDepts), 'MARKETING');
+  assert.equal(resolveDepartmentSSoT('R&D', undefined, validDepts), 'RND');
+  assert.equal(resolveDepartmentSSoT('GA', undefined, validDepts), 'HRGA');
+
+  // Invalid strings (numbers, headers, work sections, addresses) become "Belum Terdaftar di DB"
+  for (const bad of ['1', 'DEPT.', 'BUBUT', 'GILING & MIXING B', 'Jl. Kapuk Kamal Raya No. 18, Jakarta Barat', '']) {
+    assert.equal(
+      resolveDepartmentSSoT(bad, undefined, validDepts),
+      UNREGISTERED_DB_LABEL,
+      `Expected invalid department "${bad}" to resolve to "${UNREGISTERED_DB_LABEL}"`
+    );
+  }
+
+  // Employment status normalizes PKWTT -> PERMANENT, and unmatched workers with Master DB loaded map to Belum Terdaftar di DB
+  assert.equal(normalizeEmploymentStatus('PKWTT'), 'PERMANENT');
+  assert.equal(normalizeEmploymentStatus('OUTSOURCE'), UNREGISTERED_DB_LABEL);
+  assert.equal(resolveEmploymentStatusSSoT('PKHL', undefined, validStatuses), UNREGISTERED_DB_LABEL);
+});
+

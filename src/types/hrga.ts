@@ -2,12 +2,11 @@ export type JobClassification = 'DIRECT LABOUR' | 'INDIRECT' | 'OPEX' | 'LAINNYA
 
 export type EmploymentStatus =
   | 'PERMANENT'
-  | 'PKWTT'
   | 'PKWT'
   | 'PKHL'
   | 'MAGANG'
   | 'BORONGAN'
-  | 'LAINNYA';
+  | 'Belum Terdaftar di DB';
 
 export type PayrollSourceType = 'HR_CALCULATED' | 'FAT_CALCULATED';
 
@@ -418,12 +417,42 @@ export interface AnalyticsSnapshot {
   };
   groupAttendance: Array<{
     grup: string;
+    baseGroup: 'A' | 'B' | 'C';
     headcount: number;
     avgAttendancePct: number;
     alpa: number;
     sakit: number;
     izin: number;
     kk: number;
+  }>;
+  groupAttendanceSubgroups: Array<{
+    grup: string;
+    baseGroup: 'A' | 'B' | 'C';
+    subGroup: string;
+    headcount: number;
+    avgAttendancePct: number;
+    alpa: number;
+    sakit: number;
+    izin: number;
+    kk: number;
+  }>;
+  departmentAttendance: Array<{
+    department: string;
+    employeeCount: number;
+    targetWorkDays: number;
+    actualWorkDays: number;
+    attendancePct: number;
+    shift1: number;
+    shift2: number;
+    shift3: number;
+    ct: number;
+    sd: number;
+    s: number;
+    i: number;
+    a: number;
+    kk: number;
+    totalPotonganDays: number;
+    totalAbsenceDays: number;
   }>;
   departmentAbsenteeism: Array<{
     department: string;

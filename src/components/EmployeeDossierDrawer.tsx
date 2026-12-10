@@ -14,6 +14,12 @@ import type {
   MonthlyReportDataset,
   NikAliasMap,
 } from '../types/hrga';
+import {
+  extractMasterCatalogs,
+  parseShiftGroup,
+  resolveDepartmentSSoT,
+  resolveEmploymentStatusSSoT,
+} from '../parsers/schemaDetector';
 import { resolveCanonicalNik } from '../engine/reconciliationEngine';
 import { classifyPkwtUrgency } from '../engine/analyticsEngine';
 import { formatDateId, formatIdr, formatIdrCompact, formatNumber } from '../utils/formatters';
@@ -67,17 +73,22 @@ export const EmployeeDossierDrawer: React.FC<EmployeeDossierDrawerProps> = ({
     overtimeHistory[0]?.name ||
     canonicalTarget;
 
-  const displayDept =
-    masterEmp?.department ||
-    payrollHistory[0]?.department ||
-    attendanceHistory[0]?.department ||
-    '-';
+  const { departments: canonicalDepartments, statuses: canonicalStatuses } = extractMasterCatalogs(masterDb);
+
+  const displayDept = resolveDepartmentSSoT(
+    payrollHistory[0]?.department || attendanceHistory[0]?.department || '',
+    masterEmp,
+    canonicalDepartments
+  );
 
   const displayPosition =
     masterEmp?.jobPosition || payrollHistory[0]?.jobPosition || overtimeHistory[0]?.jobPosition || '-';
 
-  const displayStatus =
-    masterEmp?.employmentStatus || payrollHistory[0]?.employmentStatus || attendanceHistory[0]?.status || 'LAINNYA';
+  const displayStatus = resolveEmploymentStatusSSoT(
+    payrollHistory[0]?.employmentStatus || attendanceHistory[0]?.status || '',
+    masterEmp,
+    canonicalStatuses
+  );
 
   const totalOtPaidHours = overtimeHistory.reduce((s, o) => s + o.paidHours, 0);
   const totalOtCost = overtimeHistory.reduce((s, o) => s + o.upahLembur, 0);
@@ -321,7 +332,9 @@ export const EmployeeDossierDrawer: React.FC<EmployeeDossierDrawerProps> = ({
                     {attendanceHistory.map((a, idx) => (
                       <tr key={`${a.periodKey}-${idx}`} className="hover:bg-slate-50">
                         <td className="py-2 px-3 font-medium text-slate-900">{a.periodLabel}</td>
-                        <td className="py-2 px-3 text-slate-600">{a.grup}</td>
+                        <td className="py-2 px-3 text-slate-600">
+                          {parseShiftGroup(a.grup).normalizedLabel || '-'}
+                        </td>
                         <td className="py-2 px-3 text-right font-mono text-slate-700">
                           {a.shift1}/{a.shift2}/{a.shift3}
                         </td>

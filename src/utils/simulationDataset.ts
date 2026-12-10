@@ -30,46 +30,39 @@ const DEPARTMENTS: Array<{
   headcount: number;
 }> = [
   {
-    name: 'Produksi',
+    name: 'PRODUKSI',
     classification: 'DIRECT LABOUR',
-    positions: ['Operator Produksi', 'Operator Packing', 'Leader Produksi'],
-    baseSalary: 5396000,
-    headcount: 28,
-  },
-  {
-    name: 'Injection',
-    classification: 'DIRECT LABOUR',
-    positions: ['Operator Injection', 'Setter Mould', 'Leader Injection'],
-    baseSalary: 5520000,
-    headcount: 18,
-  },
-  {
-    name: 'Blow Moulding',
-    classification: 'DIRECT LABOUR',
-    positions: ['Operator Blow', 'Helper Blow', 'Leader Blow'],
+    positions: ['Operator Produksi', 'Operator Injection', 'Operator Blow', 'Leader Produksi'],
     baseSalary: 5450000,
-    headcount: 14,
+    headcount: 42,
   },
   {
-    name: 'QC / QA',
+    name: 'MPC',
     classification: 'INDIRECT',
-    positions: ['QC Inspector', 'QA Analyst', 'Supervisor QC'],
+    positions: ['Admin Gudang', 'Operator Forklift', 'Checker MPC'],
+    baseSalary: 5580000,
+    headcount: 11,
+  },
+  {
+    name: 'ENGINEERING',
+    classification: 'INDIRECT',
+    positions: ['Teknisi Mesin', 'Teknisi Utility', 'Teknisi Mould'],
+    baseSalary: 6150000,
+    headcount: 10,
+  },
+  {
+    name: 'QSHE',
+    classification: 'INDIRECT',
+    positions: ['QC Inspector', 'QA Analyst', 'Supervisor QSHE'],
     baseSalary: 5750000,
     headcount: 9,
   },
   {
-    name: 'Maintenance & Utility',
+    name: 'PPIC',
     classification: 'INDIRECT',
-    positions: ['Teknisi Mesin', 'Teknisi Utility', 'Teknisi Mould'],
-    baseSalary: 6150000,
-    headcount: 8,
-  },
-  {
-    name: 'MPC / Gudang',
-    classification: 'INDIRECT',
-    positions: ['Admin Gudang', 'Operator Forklift', 'Checker MPC'],
-    baseSalary: 5580000,
-    headcount: 8,
+    positions: ['Staff PPIC', 'Planner Produksi', 'Leader PPIC'],
+    baseSalary: 5900000,
+    headcount: 5,
   },
   {
     name: 'HRGA',
@@ -79,11 +72,39 @@ const DEPARTMENTS: Array<{
     headcount: 5,
   },
   {
-    name: 'FAT / Office',
+    name: 'FAT',
     classification: 'OPEX',
-    positions: ['Accounting Staff', 'Finance Supervisor', 'Plant Admin'],
+    positions: ['Accounting Staff', 'Finance Supervisor', 'Tax Admin'],
     baseSalary: 7200000,
-    headcount: 6,
+    headcount: 4,
+  },
+  {
+    name: 'RND',
+    classification: 'INDIRECT',
+    positions: ['Product Engineer', 'R&D Analyst'],
+    baseSalary: 6600000,
+    headcount: 3,
+  },
+  {
+    name: 'PURCHASING',
+    classification: 'OPEX',
+    positions: ['Buyer Material', 'Purchasing Staff'],
+    baseSalary: 6350000,
+    headcount: 3,
+  },
+  {
+    name: 'MARKETING',
+    classification: 'OPEX',
+    positions: ['Sales Executive', 'Marketing Support'],
+    baseSalary: 6800000,
+    headcount: 3,
+  },
+  {
+    name: 'MANAGEMENT',
+    classification: 'OPEX',
+    positions: ['Plant Manager', 'Operational Manager'],
+    baseSalary: 11500000,
+    headcount: 2,
   },
 ];
 
@@ -115,45 +136,52 @@ const CITIES = [
 ];
 
 const OVERTIME_DESCRIPTIONS: Record<string, string[]> = {
-  Produksi: [
+  PRODUKSI: [
     'Overload produksi kejar target export batch Desember',
-    'Kejar deadline order urgent pelanggan retail',
-    'Sortir & packing tambahan shift karena backlog',
-    'Support kebersihan area 5R & persiapan audit ISO',
-  ],
-  Injection: [
     'Perbaikan mesin injection #04 & ganti part nozzle',
     'Bongkar pasang mould & setting mould produk baru',
-    'Overload produksi target output botol 500ml',
-    'Trouble cetakan mould macet di lini 2',
-  ],
-  'Blow Moulding': [
+    'Kejar deadline order urgent pelanggan retail',
     'Repair breakdown extruder blow moulding #02',
-    'Kejar target produksi order mendesak akhir bulan',
-    'Ganti die head & kalibrasi mesin blow',
+    'Sortir & packing tambahan shift karena backlog',
   ],
-  'QC / QA': [
+  QSHE: [
     'Inspeksi QC lot pengiriman urgent export',
     'Sortir kualitas produk & verifikasi sampel produksi',
     'Support audit internal sistem mutu',
   ],
-  'Maintenance & Utility': [
+  ENGINEERING: [
     'Maintenance utility chiller & cooling tower pabrik',
     'Perbaikan kompresor udara & panel listrik utama',
     'Perbaikan mesin crusher & penggantian bearing',
     'Servis genset & pengecekan instalasi pipa air',
   ],
-  'MPC / Gudang': [
+  MPC: [
     'Bongkar muat kontainer bahan baku resin malam hari',
     'Loading pengiriman ekspedisi & stock opname gudang MPC',
     'Unloading truk material incoming & penataan forklift',
+  ],
+  PPIC: [
+    'Penyesuaian jadwal produksi & rekonsiliasi stok WIP',
+    'Support perencanaan pengiriman mendesak pelanggan',
+  ],
+  RND: [
+    'Trial cetakan mould & uji sampel material baru',
   ],
   HRGA: [
     'Support operasional administrasi payroll & rekap absensi',
     'Koordinasi keamanan & dukungan operasional acara pabrik',
   ],
-  'FAT / Office': [
+  FAT: [
     'Tutup buku bulanan & verifikasi data operasional',
+  ],
+  PURCHASING: [
+    'Koordinasi penerimaan material impor urgent',
+  ],
+  MARKETING: [
+    'Persiapan pengiriman sampel pelanggan strategis',
+  ],
+  MANAGEMENT: [
+    'Koordinasi operasional shift & evaluasi target produksi',
   ],
 };
 
@@ -179,7 +207,7 @@ export function generateDjsKapukSimulationData(): {
   for (const dept of DEPARTMENTS) {
     for (let i = 0; i < dept.headcount; i++) {
       const nik = `DJS${empSeq++}`;
-      const isFemale = dept.name === 'Produksi' || dept.name === 'QC / QA' || dept.name === 'HRGA' ? rng() < 0.42 : rng() < 0.18;
+      const isFemale = dept.name === 'PRODUKSI' || dept.name === 'QSHE' || dept.name === 'HRGA' || dept.name === 'FAT' ? rng() < 0.42 : rng() < 0.18;
       const firstName = isFemale ? pick(FIRST_NAMES_F) : pick(FIRST_NAMES_M);
       const lastName = pick(LAST_NAMES);
       const name = `${firstName} ${lastName}`;
@@ -193,10 +221,12 @@ export function generateDjsKapukSimulationData(): {
       const joinDate = addDaysIso(refDate, -Math.round(tenureYears * 365.25));
 
       let employmentStatus: EmploymentStatus = 'PKWT';
-      if (dept.name === 'FAT / Office' || dept.name === 'HRGA') {
-        employmentStatus = rng() < 0.72 ? 'PERMANENT' : 'PKWT';
+      if (dept.name === 'MANAGEMENT' || dept.name === 'FAT' || dept.name === 'HRGA') {
+        employmentStatus = rng() < 0.78 ? 'PERMANENT' : 'PKWT';
       } else if (tenureYears > 3.2) {
-        employmentStatus = rng() < 0.65 ? 'PERMANENT' : 'PKWTT';
+        employmentStatus = 'PERMANENT';
+      } else if ((dept.name === 'PRODUKSI' || dept.name === 'MPC') && rng() < 0.08) {
+        employmentStatus = 'BORONGAN';
       } else if (rng() < 0.14) {
         employmentStatus = 'PKHL';
       } else if (rng() < 0.06) {
@@ -315,9 +345,9 @@ export function generateDjsKapukSimulationData(): {
   activeEmployees[5].name = 'Hendrik Kusuma';
   activeEmployees[5].accountNumber = '5270774411';
   activeEmployees[6].name = 'Ardian Saputra';
-  activeEmployees[6].department = 'Produksi';
+  activeEmployees[6].department = 'PRODUKSI';
   activeEmployees[7].name = 'Budi Pangestu';
-  activeEmployees[7].department = 'Produksi';
+  activeEmployees[7].department = 'PRODUKSI';
 
   // Build historical RESIGNED pool (14 separated employees across 2026)
   for (let r = 0; r < 14; r++) {
@@ -407,9 +437,9 @@ export function generateDjsKapukSimulationData(): {
     ],
   };
 
-  // Partition active employees: HR Payroll (~82), FAT Calculated (~8), Office Non-Plant (~6)
-  const officeEmployees = activeEmployees.filter((e) => e.department === 'FAT / Office');
-  const plantEmployees = activeEmployees.filter((e) => e.department !== 'FAT / Office');
+  // Partition active employees: HR Payroll, FAT Calculated, Office Non-Plant
+  const officeEmployees = activeEmployees.filter((e) => e.department === 'FAT' || e.department === 'MANAGEMENT');
+  const plantEmployees = activeEmployees.filter((e) => e.department !== 'FAT' && e.department !== 'MANAGEMENT');
   const fatEmployees = plantEmployees.filter((_, idx) => idx % 11 === 0);
   const hrEmployees = plantEmployees.filter((_, idx) => idx % 11 !== 0);
 
@@ -481,12 +511,46 @@ export function generateDjsKapukSimulationData(): {
       const halfDay = rng() < 0.08 ? 1 : 0;
       const actualWorkDays = Math.max(14, targetWorkDays - aDays - sDays - sdDays - iDays - ctDays - kkDays);
 
-      const grup = emp.department === 'HRGA' || emp.department === 'PPIC' ? 'NON-SHIFT' : ['A', 'B', 'C'][idx % 3];
-      const shift1 = grup === 'NON-SHIFT' ? actualWorkDays : Math.round(actualWorkDays * (grup === 'A' ? 0.55 : 0.3));
-      const shift2 = grup === 'NON-SHIFT' ? 0 : Math.round(actualWorkDays * (grup === 'B' ? 0.5 : 0.35));
+      const isNonShiftDept =
+        emp.department === 'HRGA' ||
+        emp.department === 'PPIC' ||
+        emp.department === 'ENGINEERING' ||
+        emp.department === 'PURCHASING' ||
+        emp.department === 'MARKETING' ||
+        emp.department === 'RND';
+      const nonShiftLabels: Record<string, string> = {
+        HRGA: 'HRGA',
+        PPIC: 'PPIC',
+        ENGINEERING: 'Engineering',
+        PURCHASING: 'ADMIN',
+        MARKETING: 'SALES',
+        RND: 'R&D',
+      };
+      const shiftLetter = ['A', 'B', 'C'][idx % 3];
+      const shiftLabel =
+        emp.department === 'MPC'
+          ? `${shiftLetter} (MPC)`
+          : emp.jobPosition.includes('Leader')
+            ? `${shiftLetter} (Leadershift)`
+            : emp.department === 'PRODUKSI'
+              ? `${shiftLetter} (Operator)`
+              : shiftLetter;
+      const grup = isNonShiftDept ? nonShiftLabels[emp.department] || 'NS' : shiftLabel;
+      const shift1 = isNonShiftDept ? actualWorkDays : Math.round(actualWorkDays * (shiftLetter === 'A' ? 0.55 : 0.3));
+      const shift2 = isNonShiftDept ? 0 : Math.round(actualWorkDays * (shiftLetter === 'B' ? 0.5 : 0.35));
       const shift3 = Math.max(0, actualWorkDays - shift1 - shift2);
       const attendancePct = Number(Math.min(100, (actualWorkDays / targetWorkDays) * 100).toFixed(2));
       const totalPotonganDays = aDays + sDays + iDays;
+
+      // Inject realistic raw department aliases on a few monthly rows to verify Master DB SSoT override
+      const rawMonthlyDept =
+        emp.department === 'PRODUKSI' && idx % 9 === 0
+          ? 'PRD'
+          : emp.department === 'QSHE' && idx % 3 === 0
+            ? 'QC / QA'
+            : emp.department === 'HRGA' && idx % 2 === 0
+              ? 'GA'
+              : emp.department;
 
       attendanceRecords.push({
         periodKey,
@@ -495,7 +559,7 @@ export function generateDjsKapukSimulationData(): {
         name: usedName,
         kategori: emp.jobClassification,
         grup,
-        department: emp.department,
+        department: rawMonthlyDept,
         status: emp.employmentStatus,
         shift1,
         shift2,
@@ -521,7 +585,7 @@ export function generateDjsKapukSimulationData(): {
       let empOtPaidHours = 0;
       const otRate = Math.round(base / 173);
       const otLikelihood =
-        emp.department === 'Injection' || emp.department === 'Produksi' || emp.department === 'Maintenance & Utility'
+        emp.department === 'PRODUKSI' || emp.department === 'ENGINEERING' || emp.department === 'MPC'
           ? 0.62 * seasonFactor
           : 0.32 * seasonFactor;
 
@@ -547,7 +611,7 @@ export function generateDjsKapukSimulationData(): {
           empOtPay += upah;
           empOtPaidHours += paidHrs;
 
-          const descList = OVERTIME_DESCRIPTIONS[emp.department] || OVERTIME_DESCRIPTIONS.Produksi;
+          const descList = OVERTIME_DESCRIPTIONS[emp.department] || OVERTIME_DESCRIPTIONS.PRODUKSI;
           const mult = Number((paidHrs / actualHrs).toFixed(2));
           const compliant = isHoliday ? mult >= 1.9 && mult <= 3.6 : mult >= 1.45 && mult <= 2.15;
 
@@ -598,7 +662,7 @@ export function generateDjsKapukSimulationData(): {
         base + insentif + empOtPay + revisiPay + bpjsKesPerusahaan + jhtPerusahaan + jkkPerusahaan + jkmPerusahaan;
 
       const potonganKehadiran = Math.round((base / 22) * (aDays + sDays * 0.5));
-      const potonganBarangHilang = emp.department === 'MPC / Gudang' && m % 3 === 0 && idx % 5 === 0 ? 150000 : 0;
+      const potonganBarangHilang = emp.department === 'MPC' && m % 3 === 0 && idx % 5 === 0 ? 150000 : 0;
       const bpjsKesKaryawan = Math.round(base * 0.01);
       const jhtPekerja = Math.round(base * 0.02);
       const pph21 = grossSalary > 6500000 ? Math.round((grossSalary - 5400000) * 0.025) : 0;
@@ -611,7 +675,7 @@ export function generateDjsKapukSimulationData(): {
         periodLabel,
         employeeId: usedNik,
         name: usedName,
-        department: emp.department,
+        department: rawMonthlyDept,
         jobPosition: emp.jobPosition,
         jobClassification: emp.jobClassification,
         employmentStatus: emp.employmentStatus,
@@ -657,7 +721,7 @@ export function generateDjsKapukSimulationData(): {
         periodLabel,
         employeeId: 'DJS9901',
         name: 'Rendra Pratama Putra',
-        department: 'Produksi',
+        department: 'BUBUT', // Invalid work section string -> grouped into "Belum Terdaftar di DB"
         jobPosition: 'Operator Produksi',
         jobClassification: 'DIRECT LABOUR',
         employmentStatus: 'PKHL',
@@ -747,7 +811,7 @@ export function generateDjsKapukSimulationData(): {
         nik: emp.employeeCode,
         name: emp.name,
         kategori: emp.jobClassification,
-        grup: 'NON-SHIFT',
+        grup: 'OPEX',
         department: emp.department,
         status: emp.employmentStatus,
         shift1: 22,

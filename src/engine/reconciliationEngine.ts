@@ -6,7 +6,15 @@ import type {
   MovementEvent,
   NikAliasMap,
 } from '../types/hrga';
-import { normalizeAccountNumber, normalizeNik } from '../parsers/schemaDetector';
+import {
+  extractMasterCatalogs,
+  normalizeAccountNumber,
+  normalizeEmploymentStatus,
+  normalizeMasterDepartment,
+  normalizeNik,
+  resolveDepartmentSSoT,
+  UNREGISTERED_DB_LABEL,
+} from '../parsers/schemaDetector';
 
 export function normalizeNameForMatch(name: string): string {
   return name
@@ -153,21 +161,35 @@ export function reconcileWorkforceData(
   const resignedMasterByNik = new Map<string, MasterEmployee>();
   const accountToMasterNik = new Map<string, MasterEmployee>();
 
+  const { departments: canonicalDepartments } = extractMasterCatalogs(masterDb);
+
   if (masterDb) {
     for (const emp of masterDb.activeEmployees) {
       const nik = resolveCanonicalNik(emp.employeeCode, nikAliases);
-      activeMasterByNik.set(nik, { ...emp, employeeCode: nik });
-      canonicalEmployeeByNik.set(nik, { ...emp, employeeCode: nik });
+      const normalizedEmp: MasterEmployee = {
+        ...emp,
+        employeeCode: nik,
+        department: normalizeMasterDepartment(emp.department) || UNREGISTERED_DB_LABEL,
+        employmentStatus: normalizeEmploymentStatus(emp.employmentStatus),
+      };
+      activeMasterByNik.set(nik, normalizedEmp);
+      canonicalEmployeeByNik.set(nik, normalizedEmp);
       const acc = normalizeAccountNumber(emp.accountNumber);
       if (acc.length >= 6 && !accountToMasterNik.has(acc)) {
-        accountToMasterNik.set(acc, { ...emp, employeeCode: nik });
+        accountToMasterNik.set(acc, normalizedEmp);
       }
     }
     for (const emp of masterDb.resignedEmployees) {
       const nik = resolveCanonicalNik(emp.employeeCode, nikAliases);
-      resignedMasterByNik.set(nik, { ...emp, employeeCode: nik });
+      const normalizedEmp: MasterEmployee = {
+        ...emp,
+        employeeCode: nik,
+        department: normalizeMasterDepartment(emp.department) || UNREGISTERED_DB_LABEL,
+        employmentStatus: normalizeEmploymentStatus(emp.employmentStatus),
+      };
+      resignedMasterByNik.set(nik, normalizedEmp);
       if (!canonicalEmployeeByNik.has(nik)) {
-        canonicalEmployeeByNik.set(nik, { ...emp, employeeCode: nik });
+        canonicalEmployeeByNik.set(nik, normalizedEmp);
       }
     }
   }
@@ -244,12 +266,12 @@ export function reconcileWorkforceData(
     }
 
     // Tier 3: Fuzzy Name Match (>= 0.88 within same department) with anti-false-merge safeguard
+    const resolvedObsDept = resolveDepartmentSSoT(obs.department, undefined, canonicalDepartments);
     let bestFuzzyMatch: { emp: MasterEmployee; score: number } | null = null;
     for (const emp of activeMasterByNik.values()) {
       const sameDept =
-        emp.department.toLowerCase().trim() === obs.department.toLowerCase().trim() ||
-        !obs.department ||
-        obs.department === 'Umum';
+        emp.department.toLowerCase().trim() === resolvedObsDept.toLowerCase().trim() ||
+        resolvedObsDept === UNREGISTERED_DB_LABEL;
       if (!sameDept) continue;
 
       // Anti-false-merge guard: If BOTH have distinct bank accounts, NEVER merge even if names are identical (e.g. two different "Martini")
@@ -304,7 +326,7 @@ export function reconcileWorkforceData(
       secondaryNik: obs.nik,
       canonicalName: obs.name,
       secondaryName: obs.name,
-      department: obs.department,
+      department: resolvedObsDept,
       accountNumberMasked: maskAccountNumber(obs.accountNumber),
       similarityScore: 0,
       explanation: `Karyawan tercatat di ${obs.source} (${obs.nik} - ${obs.name}) namun belum ditemukan pada sheet DATA KARYAWAN Master.`,
@@ -467,9 +489,9 @@ export function reconcileWorkforceData(
         periodKey: rep.periodKey,
         periodLabel: rep.periodLabel,
         nik,
-        name: r.name,
-        department: r.department || emp?.department || 'Produksi',
-        jobPosition: r.jobPosition || emp?.jobPosition || 'Operator',
+        name: emp?.name || r.name,
+        department: resolveDepartmentSSoT(r.department, emp, canonicalDepartments),
+        jobPosition: emp?.jobPosition || r.jobPosition || 'Operator',
         type: 'EXIT',
         signalSource: 'RESIGN_SHEET',
         exitCategory: classifyExitReason(r.status),
@@ -487,13 +509,14 @@ export function reconcileWorkforceData(
       const exitPeriodKey = emp.lastDate.slice(0, 7);
       if (validPeriods.has(exitPeriodKey)) {
         const nik = resolveCanonicalNik(emp.employeeCode, nikAliases);
+        const masterEmp = canonicalEmployeeByNik.get(nik) ?? emp;
         addMovement({
           periodKey: exitPeriodKey,
           periodLabel: periodLabelByKey.get(exitPeriodKey) || exitPeriodKey,
           nik,
-          name: emp.name,
-          department: emp.department,
-          jobPosition: emp.jobPosition,
+          name: masterEmp.name,
+          department: resolveDepartmentSSoT(masterEmp.department, masterEmp, canonicalDepartments),
+          jobPosition: masterEmp.jobPosition,
           type: 'EXIT',
           signalSource: 'RESIGN_SHEET',
           exitCategory: classifyExitReason(emp.exitReason || 'Mengundurkan Diri'),
@@ -538,7 +561,7 @@ export function reconcileWorkforceData(
           periodLabel: curr.periodLabel,
           nik,
           name: masterEmp?.name || info.name,
-          department: masterEmp?.department || info.department,
+          department: resolveDepartmentSSoT(info.department, masterEmp, canonicalDepartments),
           jobPosition: masterEmp?.jobPosition || info.jobPosition,
           type: 'JOIN',
           signalSource: 'COHORT_DIFF',
@@ -558,7 +581,7 @@ export function reconcileWorkforceData(
           periodLabel: curr.periodLabel,
           nik,
           name: masterEmp?.name || info.name,
-          department: masterEmp?.department || info.department,
+          department: resolveDepartmentSSoT(info.department, masterEmp, canonicalDepartments),
           jobPosition: masterEmp?.jobPosition || info.jobPosition,
           type: 'EXIT',
           signalSource: 'COHORT_DIFF',

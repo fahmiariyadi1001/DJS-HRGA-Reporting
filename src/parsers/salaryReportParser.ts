@@ -24,6 +24,7 @@ import {
   parseGenericExtraSheet,
   parseNumeric,
   parsePercentage,
+  parseShiftGroup,
 } from './schemaDetector';
 
 const PAYROLL_FIELD_ALIASES: Record<string, string[]> = {
@@ -250,7 +251,7 @@ function parsePayrollSheet(
       periodLabel,
       employeeId: empId || `NONIK-P-${r}`,
       name,
-      department: normalizeCellString(getCell('department')) || 'Produksi',
+      department: normalizeCellString(getCell('department')),
       jobPosition: normalizeCellString(getCell('jobPosition')) || 'Operator',
       jobClassification: normalizeClassification(normalizeCellString(getCell('jobClassification'))),
       employmentStatus: normalizeEmploymentStatus(normalizeCellString(getCell('employmentStatus'))),
@@ -345,10 +346,10 @@ function parsePayrollSheet(
         periodLabel,
         employeeId: empId || `NONIK-FAT-${r}`,
         name,
-        department: normalizeCellString(getCell('department')) || 'Manajemen / FAT',
+        department: normalizeCellString(getCell('department')),
         jobPosition: normalizeCellString(getCell('jobPosition')) || 'Staff / Leader',
         jobClassification: normalizeClassification(normalizeCellString(getCell('jobClassification')) || 'INDIRECT'),
-        employmentStatus: normalizeEmploymentStatus(normalizeCellString(getCell('employmentStatus')) || 'PERMANENT'),
+        employmentStatus: normalizeEmploymentStatus(normalizeCellString(getCell('employmentStatus'))),
         salaryScheme: normalizeCellString(getCell('salaryScheme')) || 'Hitung di FAT',
         sourceType: 'FAT_CALCULATED',
         basicSalary: 0,
@@ -507,14 +508,16 @@ function parseAbsensiSheet(
       if (code) dailyGrid[dc.dayLabel] = code;
     }
 
+    const parsedGrup = parseShiftGroup(normalizeCellString(getCell('grup')));
+
     records.push({
       periodKey,
       periodLabel,
       nik: nik || `NONIK-A-${r}`,
       name,
       kategori: normalizeClassification(normalizeCellString(getCell('kategori'))),
-      grup: normalizeCellString(getCell('grup')).toUpperCase() || 'NON-SHIFT',
-      department: normalizeCellString(getCell('department')) || 'Produksi',
+      grup: parsedGrup.isShiftGroup ? parsedGrup.normalizedLabel : '',
+      department: normalizeCellString(getCell('department')),
       status: normalizeEmploymentStatus(normalizeCellString(getCell('status'))),
       shift1,
       shift2,
@@ -618,7 +621,7 @@ function parseLemburSheet(
       name,
       status: normalizeEmploymentStatus(normalizeCellString(getCell('status'))),
       gajiPokok: parseNumeric(getCell('gajiPokok')),
-      department: normalizeCellString(getCell('department')) || 'Produksi',
+      department: normalizeCellString(getCell('department')),
       jobPosition: normalizeCellString(getCell('jobPosition')) || 'Operator',
       description: normalizeCellString(getCell('description')) || 'Lembur Operasional Produksi',
       tanggalIn: parseDateToIso(getCell('tanggalIn')) || normalizeCellString(getCell('tanggalIn')),
@@ -810,7 +813,7 @@ function parseResignSheet(
       periodLabel,
       nik: nik || `NONIK-RES-${r}`,
       name,
-      department: normalizeCellString(getCell('department')) || 'Produksi',
+      department: normalizeCellString(getCell('department')),
       jobPosition: normalizeCellString(getCell('jobPosition')) || 'Operator',
       joinDate: parseDateToIso(getCell('joinDate')),
       exitDate: parseDateToIso(getCell('exitDate')),

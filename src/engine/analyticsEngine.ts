@@ -12,7 +12,17 @@ import type {
   WhatIfInputs,
   WhatIfResult,
 } from '../types/hrga';
-import { MONTH_SHORT_ID } from '../parsers/schemaDetector';
+import {
+  CANONICAL_STATUS_ORDER,
+  extractMasterCatalogs,
+  MONTH_SHORT_ID,
+  normalizeEmploymentStatus,
+  normalizeMasterDepartment,
+  parseShiftGroup,
+  resolveDepartmentSSoT,
+  resolveEmploymentStatusSSoT,
+  UNREGISTERED_DB_LABEL,
+} from '../parsers/schemaDetector';
 import { reconcileWorkforceData, resolveCanonicalNik } from './reconciliationEngine';
 
 export function computeBradfordScore(spells: number, totalAbsentDays: number): number {
@@ -57,28 +67,58 @@ export function computeAnalyticsSnapshot(
     return recon.canonicalEmployeeByNik.get(nik);
   };
 
-  // Build filter option catalogs from full dataset
-  const deptSet = new Set<string>();
+  const { departments: canonicalDepartments, statuses: canonicalStatuses } = extractMasterCatalogs(masterDb);
+
+  const resolveDept = (rawDept: string, masterEmp?: MasterEmployee): string =>
+    resolveDepartmentSSoT(rawDept, masterEmp, canonicalDepartments);
+
+  const resolveStatus = (rawStatus: string, masterEmp?: MasterEmployee): EmploymentStatus =>
+    resolveEmploymentStatusSSoT(rawStatus, masterEmp, canonicalStatuses);
+
+  // Track whether any unmatched record falls into "Belum Terdaftar di DB" and collect fallback catalogs if no Master DB
+  const fallbackDeptSet = new Set<string>();
+  const fallbackStatusSet = new Set<EmploymentStatus>();
   const classSet = new Set<JobClassification>();
-  const statusSet = new Set<EmploymentStatus>();
+  let hasUnregisteredDept = false;
+  let hasUnregisteredStatus = false;
+
+  const trackCatalogs = (dept: string, cls: JobClassification, status: EmploymentStatus) => {
+    classSet.add(cls);
+    if (dept === UNREGISTERED_DB_LABEL) hasUnregisteredDept = true;
+    else if (canonicalDepartments.size === 0) fallbackDeptSet.add(dept);
+    if (status === UNREGISTERED_DB_LABEL) hasUnregisteredStatus = true;
+    else if (canonicalStatuses.size === 0) fallbackStatusSet.add(status);
+  };
 
   if (masterDb) {
-    for (const e of masterDb.activeEmployees) {
-      if (e.department) deptSet.add(e.department);
-      classSet.add(e.jobClassification);
-      statusSet.add(e.employmentStatus);
+    for (const e of [...masterDb.activeEmployees, ...masterDb.resignedEmployees]) {
+      const d = normalizeMasterDepartment(e.department) || UNREGISTERED_DB_LABEL;
+      const s = normalizeEmploymentStatus(e.employmentStatus);
+      trackCatalogs(d, e.jobClassification, s);
     }
   }
+
   for (const r of sortedReports) {
     for (const p of r.payrollRecords) {
-      if (p.department) deptSet.add(p.department);
-      classSet.add(p.jobClassification);
-      statusSet.add(p.employmentStatus);
+      const m = getMasterEmp(p.employeeId);
+      const dept = resolveDept(p.department, m);
+      const cls = m?.jobClassification && m.jobClassification !== 'LAINNYA' ? m.jobClassification : p.jobClassification;
+      const st = resolveStatus(p.employmentStatus, m);
+      trackCatalogs(dept, cls, st);
     }
     for (const a of r.attendanceRecords) {
-      if (a.department) deptSet.add(a.department);
-      classSet.add(a.kategori);
-      statusSet.add(a.status);
+      const m = getMasterEmp(a.nik);
+      const dept = resolveDept(a.department, m);
+      const cls = m?.jobClassification && m.jobClassification !== 'LAINNYA' ? m.jobClassification : a.kategori;
+      const st = resolveStatus(a.status, m);
+      trackCatalogs(dept, cls, st);
+    }
+    for (const o of r.overtimeRecords) {
+      const m = getMasterEmp(o.nik);
+      const dept = resolveDept(o.department, m);
+      const cls = m?.jobClassification || 'DIRECT LABOUR';
+      const st = resolveStatus(o.status, m);
+      trackCatalogs(dept, cls, st);
     }
   }
 
@@ -101,41 +141,76 @@ export function computeAnalyticsSnapshot(
       ? sortedReports
       : sortedReports.filter((r) => r.periodKey === filters.periodKey);
 
-  // Filtered Master Active Employees
+  // Filtered Master Active Employees (with normalized canonical department & status)
   const allActiveMaster = (masterDb?.activeEmployees ?? []).map((e) => ({
     ...e,
     employeeCode: resolveCanonicalNik(e.employeeCode, nikAliases),
+    department: normalizeMasterDepartment(e.department) || UNREGISTERED_DB_LABEL,
+    employmentStatus: normalizeEmploymentStatus(e.employmentStatus),
   }));
 
   const filteredMasterActive = allActiveMaster.filter((e) =>
     filterEmployeeRow(e.employeeCode, e.name, e.department, e.jobClassification, e.employmentStatus)
   );
 
+  // Reconcile each monthly report's rows to Master DB SSoT BEFORE filtering & aggregation
+  const reconcilePayrollRow = (p: MonthlyReportDataset['payrollRecords'][number]) => {
+    const m = getMasterEmp(p.employeeId);
+    return {
+      ...p,
+      department: resolveDept(p.department, m),
+      jobClassification:
+        m?.jobClassification && m.jobClassification !== 'LAINNYA' ? m.jobClassification : p.jobClassification,
+      employmentStatus: resolveStatus(p.employmentStatus, m),
+    };
+  };
+
+  const reconcileAttendanceRow = (a: MonthlyReportDataset['attendanceRecords'][number]) => {
+    const m = getMasterEmp(a.nik);
+    return {
+      ...a,
+      department: resolveDept(a.department, m),
+      kategori: m?.jobClassification && m.jobClassification !== 'LAINNYA' ? m.jobClassification : a.kategori,
+      status: resolveStatus(a.status, m),
+    };
+  };
+
+  const reconcileOvertimeRow = (o: MonthlyReportDataset['overtimeRecords'][number]) => {
+    const m = getMasterEmp(o.nik);
+    return {
+      ...o,
+      department: resolveDept(o.department, m),
+      status: resolveStatus(o.status, m),
+    };
+  };
+
   // Monthly Series Computation
   const monthlySeries: MonthlyAggregatePoint[] = activeReports.map((rep) => {
-    const payrollFiltered = rep.payrollRecords.filter((p) => {
-      const m = getMasterEmp(p.employeeId);
-      const dept = p.department || m?.department || 'Produksi';
-      const cls = p.jobClassification !== 'LAINNYA' ? p.jobClassification : m?.jobClassification || 'LAINNYA';
-      const st = p.employmentStatus !== 'LAINNYA' ? p.employmentStatus : m?.employmentStatus || 'LAINNYA';
-      return filterEmployeeRow(resolveCanonicalNik(p.employeeId, nikAliases), p.name, dept, cls, st);
-    });
+    const payrollFiltered = rep.payrollRecords
+      .map(reconcilePayrollRow)
+      .filter((p) =>
+        filterEmployeeRow(
+          resolveCanonicalNik(p.employeeId, nikAliases),
+          p.name,
+          p.department,
+          p.jobClassification,
+          p.employmentStatus
+        )
+      );
 
-    const attFiltered = rep.attendanceRecords.filter((a) => {
-      const m = getMasterEmp(a.nik);
-      const dept = a.department || m?.department || 'Produksi';
-      const cls = a.kategori !== 'LAINNYA' ? a.kategori : m?.jobClassification || 'LAINNYA';
-      const st = a.status !== 'LAINNYA' ? a.status : m?.employmentStatus || 'LAINNYA';
-      return filterEmployeeRow(resolveCanonicalNik(a.nik, nikAliases), a.name, dept, cls, st);
-    });
+    const attFiltered = rep.attendanceRecords
+      .map(reconcileAttendanceRow)
+      .filter((a) =>
+        filterEmployeeRow(resolveCanonicalNik(a.nik, nikAliases), a.name, a.department, a.kategori, a.status)
+      );
 
-    const otFiltered = rep.overtimeRecords.filter((o) => {
-      const m = getMasterEmp(o.nik);
-      const dept = o.department || m?.department || 'Produksi';
-      const cls = m?.jobClassification || 'DIRECT LABOUR';
-      const st = o.status !== 'LAINNYA' ? o.status : m?.employmentStatus || 'LAINNYA';
-      return filterEmployeeRow(resolveCanonicalNik(o.nik, nikAliases), o.name, dept, cls, st);
-    });
+    const otFiltered = rep.overtimeRecords
+      .map(reconcileOvertimeRow)
+      .filter((o) => {
+        const m = getMasterEmp(o.nik);
+        const cls = m?.jobClassification || 'DIRECT LABOUR';
+        return filterEmployeeRow(resolveCanonicalNik(o.nik, nikAliases), o.name, o.department, cls, o.status);
+      });
 
     const hrRows = payrollFiltered.filter((p) => p.sourceType === 'HR_CALCULATED');
     const fatRows = payrollFiltered.filter((p) => p.sourceType === 'FAT_CALCULATED');
@@ -153,9 +228,9 @@ export function computeAnalyticsSnapshot(
       return filterEmployeeRow(
         mv.nik,
         mv.name,
-        mv.department || m?.department || 'Produksi',
+        resolveDept(mv.department, m),
         m?.jobClassification || 'DIRECT LABOUR',
-        m?.employmentStatus || 'PKWT'
+        resolveStatus('', m)
       );
     });
 
@@ -189,7 +264,14 @@ export function computeAnalyticsSnapshot(
     const boronganTotal =
       filters.employmentStatus !== 'ALL' && filters.employmentStatus !== 'BORONGAN'
         ? 0
-        : [...rep.boronganProduksi, ...rep.boronganMpc].reduce((s, b) => s + b.totalAmount, 0);
+        : [...rep.boronganProduksi, ...rep.boronganMpc]
+            .filter((b) => {
+              const m = b.matchedNik ? getMasterEmp(b.matchedNik) : undefined;
+              const bDept = resolveDept(b.unit, m);
+              if (filters.department !== 'ALL' && bDept !== filters.department) return false;
+              return true;
+            })
+            .reduce((s, b) => s + b.totalAmount, 0);
 
     return {
       periodKey: rep.periodKey,
@@ -221,36 +303,38 @@ export function computeAnalyticsSnapshot(
     };
   });
 
-  // Aggregate filtered HR Payroll, Attendance, Overtime, Revision, Borongan across selected periods
+  // Aggregate filtered & SSoT-reconciled HR Payroll, Attendance, Overtime, Revision, Borongan across selected periods
   const allFilteredPayroll = activeReports.flatMap((rep) =>
-    rep.payrollRecords.filter((p) => {
-      const m = getMasterEmp(p.employeeId);
-      const dept = p.department || m?.department || 'Produksi';
-      const cls = p.jobClassification !== 'LAINNYA' ? p.jobClassification : m?.jobClassification || 'LAINNYA';
-      const st = p.employmentStatus !== 'LAINNYA' ? p.employmentStatus : m?.employmentStatus || 'LAINNYA';
-      return filterEmployeeRow(resolveCanonicalNik(p.employeeId, nikAliases), p.name, dept, cls, st);
-    })
+    rep.payrollRecords
+      .map(reconcilePayrollRow)
+      .filter((p) =>
+        filterEmployeeRow(
+          resolveCanonicalNik(p.employeeId, nikAliases),
+          p.name,
+          p.department,
+          p.jobClassification,
+          p.employmentStatus
+        )
+      )
   );
   const hrPayrollOnly = allFilteredPayroll.filter((p) => p.sourceType === 'HR_CALCULATED');
 
   const allFilteredAttendance = activeReports.flatMap((rep) =>
-    rep.attendanceRecords.filter((a) => {
-      const m = getMasterEmp(a.nik);
-      const dept = a.department || m?.department || 'Produksi';
-      const cls = a.kategori !== 'LAINNYA' ? a.kategori : m?.jobClassification || 'LAINNYA';
-      const st = a.status !== 'LAINNYA' ? a.status : m?.employmentStatus || 'LAINNYA';
-      return filterEmployeeRow(resolveCanonicalNik(a.nik, nikAliases), a.name, dept, cls, st);
-    })
+    rep.attendanceRecords
+      .map(reconcileAttendanceRow)
+      .filter((a) =>
+        filterEmployeeRow(resolveCanonicalNik(a.nik, nikAliases), a.name, a.department, a.kategori, a.status)
+      )
   );
 
   const allFilteredOvertime = activeReports.flatMap((rep) =>
-    rep.overtimeRecords.filter((o) => {
-      const m = getMasterEmp(o.nik);
-      const dept = o.department || m?.department || 'Produksi';
-      const cls = m?.jobClassification || 'DIRECT LABOUR';
-      const st = o.status !== 'LAINNYA' ? o.status : m?.employmentStatus || 'LAINNYA';
-      return filterEmployeeRow(resolveCanonicalNik(o.nik, nikAliases), o.name, dept, cls, st);
-    })
+    rep.overtimeRecords
+      .map(reconcileOvertimeRow)
+      .filter((o) => {
+        const m = getMasterEmp(o.nik);
+        const cls = m?.jobClassification || 'DIRECT LABOUR';
+        return filterEmployeeRow(resolveCanonicalNik(o.nik, nikAliases), o.name, o.department, cls, o.status);
+      })
   );
 
   const allFilteredRevisions = activeReports.flatMap((rep) =>
@@ -259,24 +343,32 @@ export function computeAnalyticsSnapshot(
       return filterEmployeeRow(
         resolveCanonicalNik(rv.employeeId, nikAliases),
         rv.name,
-        m?.department || 'Produksi',
+        resolveDept('', m),
         m?.jobClassification || 'DIRECT LABOUR',
-        m?.employmentStatus || 'PKWT'
+        resolveStatus('', m)
       );
     })
   );
 
-  const filteredMovements = recon.movements.filter((mv) => {
-    if (filters.periodKey !== 'ALL' && mv.periodKey !== filters.periodKey) return false;
-    const m = getMasterEmp(mv.nik);
-    return filterEmployeeRow(
-      mv.nik,
-      mv.name,
-      mv.department || m?.department || 'Produksi',
-      m?.jobClassification || 'DIRECT LABOUR',
-      m?.employmentStatus || 'PKWT'
-    );
-  });
+  const filteredMovements = recon.movements
+    .map((mv) => {
+      const m = getMasterEmp(mv.nik);
+      return {
+        ...mv,
+        department: resolveDept(mv.department, m),
+      };
+    })
+    .filter((mv) => {
+      if (filters.periodKey !== 'ALL' && mv.periodKey !== filters.periodKey) return false;
+      const m = getMasterEmp(mv.nik);
+      return filterEmployeeRow(
+        mv.nik,
+        mv.name,
+        mv.department,
+        m?.jobClassification || 'DIRECT LABOUR',
+        resolveStatus('', m)
+      );
+    });
 
   // Executive KPIs
   const lastMonth = monthlySeries[monthlySeries.length - 1];
@@ -494,7 +586,7 @@ export function computeAnalyticsSnapshot(
     }))
     .sort((a, b) => (a.daysRemaining ?? 9999) - (b.daysRemaining ?? 9999));
 
-  // Tab 3: Shifts, Group, Department Absenteeism, K3 Safety Log, Bradford Watchlist
+  // Tab 3: Shifts, Shift Group A/B/C Only, Department Attendance Summary, K3 Safety Log, Bradford Watchlist
   const shiftDistribution = {
     shift1: allFilteredAttendance.reduce((s, a) => s + a.shift1, 0),
     shift2: allFilteredAttendance.reduce((s, a) => s + a.shift2, 0),
@@ -502,14 +594,44 @@ export function computeAnalyticsSnapshot(
     halfDay: allFilteredAttendance.reduce((s, a) => s + a.halfDay, 0),
   };
 
-  const grupMap = new Map<
+  type ShiftGroupAgg = {
+    baseGroup: 'A' | 'B' | 'C';
+    subGroup: string;
+    label: string;
+    n: number;
+    attSum: number;
+    alpa: number;
+    sakit: number;
+    izin: number;
+    kk: number;
+    nikSet: Set<string>;
+  };
+
+  const baseGrupMap = new Map<'A' | 'B' | 'C', ShiftGroupAgg>();
+  const subGrupMap = new Map<string, ShiftGroupAgg>();
+
+  const deptAttMap = new Map<
     string,
-    { n: number; attSum: number; alpa: number; sakit: number; izin: number; kk: number; nikSet: Set<string> }
+    {
+      nikSet: Set<string>;
+      targetWorkDays: number;
+      actualWorkDays: number;
+      shift1: number;
+      shift2: number;
+      shift3: number;
+      ct: number;
+      sd: number;
+      s: number;
+      i: number;
+      a: number;
+      d: number;
+      kk: number;
+      totalPotonganDays: number;
+      attSum: number;
+      count: number;
+    }
   >();
-  const deptAbsMap = new Map<
-    string,
-    { sd: number; s: number; i: number; a: number; ct: number; d: number; kk: number; attSum: number; count: number }
-  >();
+
   const safetyLogs: AnalyticsSnapshot['safetyLogs'] = [];
   const empAttAgg = new Map<
     string,
@@ -530,45 +652,91 @@ export function computeAnalyticsSnapshot(
 
   for (const a of allFilteredAttendance) {
     const nik = resolveCanonicalNik(a.nik, nikAliases);
-    const g = grupMap.get(a.grup) ?? {
-      n: 0,
-      attSum: 0,
-      alpa: 0,
-      sakit: 0,
-      izin: 0,
-      kk: 0,
-      nikSet: new Set<string>(),
-    };
-    g.n++;
-    g.attSum += a.attendancePct;
-    g.alpa += a.aDays;
-    g.sakit += a.sDays + a.sdDays;
-    g.izin += a.iDays;
-    g.kk += a.kkDays;
-    g.nikSet.add(nik);
-    grupMap.set(a.grup, g);
 
-    const da = deptAbsMap.get(a.department) ?? {
+    // Strictly include ONLY Shift Groups A, B, C (matching /^[ABC](\b|\s|\()/i)
+    const parsedGrup = parseShiftGroup(a.grup);
+    if (parsedGrup.isShiftGroup && parsedGrup.baseGroup) {
+      const baseKey = parsedGrup.baseGroup;
+      const bg = baseGrupMap.get(baseKey) ?? {
+        baseGroup: baseKey,
+        subGroup: '',
+        label: `Grup ${baseKey}`,
+        n: 0,
+        attSum: 0,
+        alpa: 0,
+        sakit: 0,
+        izin: 0,
+        kk: 0,
+        nikSet: new Set<string>(),
+      };
+      bg.n++;
+      bg.attSum += a.attendancePct;
+      bg.alpa += a.aDays;
+      bg.sakit += a.sDays + a.sdDays;
+      bg.izin += a.iDays;
+      bg.kk += a.kkDays;
+      bg.nikSet.add(nik);
+      baseGrupMap.set(baseKey, bg);
+
+      const subLabel = parsedGrup.subGroup || 'Reguler';
+      const subKey = `${baseKey}::${subLabel}`;
+      const sg = subGrupMap.get(subKey) ?? {
+        baseGroup: baseKey,
+        subGroup: subLabel,
+        label: parsedGrup.subGroup ? `${baseKey} (${parsedGrup.subGroup})` : `Grup ${baseKey} (Reguler)`,
+        n: 0,
+        attSum: 0,
+        alpa: 0,
+        sakit: 0,
+        izin: 0,
+        kk: 0,
+        nikSet: new Set<string>(),
+      };
+      sg.n++;
+      sg.attSum += a.attendancePct;
+      sg.alpa += a.aDays;
+      sg.sakit += a.sDays + a.sdDays;
+      sg.izin += a.iDays;
+      sg.kk += a.kkDays;
+      sg.nikSet.add(nik);
+      subGrupMap.set(subKey, sg);
+    }
+
+    const da = deptAttMap.get(a.department) ?? {
+      nikSet: new Set<string>(),
+      targetWorkDays: 0,
+      actualWorkDays: 0,
+      shift1: 0,
+      shift2: 0,
+      shift3: 0,
+      ct: 0,
       sd: 0,
       s: 0,
       i: 0,
       a: 0,
-      ct: 0,
       d: 0,
       kk: 0,
+      totalPotonganDays: 0,
       attSum: 0,
       count: 0,
     };
+    da.nikSet.add(nik);
+    da.targetWorkDays += a.targetWorkDays;
+    da.actualWorkDays += a.actualWorkDays;
+    da.shift1 += a.shift1;
+    da.shift2 += a.shift2;
+    da.shift3 += a.shift3;
+    da.ct += a.ctDays;
     da.sd += a.sdDays;
     da.s += a.sDays;
     da.i += a.iDays;
     da.a += a.aDays;
-    da.ct += a.ctDays;
     da.d += a.halfDay;
     da.kk += a.kkDays;
+    da.totalPotonganDays += a.totalPotonganDays;
     da.attSum += a.attendancePct;
     da.count++;
-    deptAbsMap.set(a.department, da);
+    deptAttMap.set(a.department, da);
 
     if (a.kkDays > 0) {
       safetyLogs.push({
@@ -576,7 +744,7 @@ export function computeAnalyticsSnapshot(
         nik,
         name: a.name,
         department: a.department,
-        grup: a.grup,
+        grup: parsedGrup.isShiftGroup ? parsedGrup.normalizedLabel : '-',
         kkDays: a.kkDays,
       });
     }
@@ -872,9 +1040,26 @@ export function computeAnalyticsSnapshot(
     tenureDistribution: tenureBuckets.map((cohort) => ({ cohort, count: tenureMap.get(cohort) ?? 0 })),
     pkwtRadar,
     shiftDistribution,
-    groupAttendance: Array.from(grupMap.entries())
-      .map(([grup, v]) => ({
-        grup,
+    groupAttendance: (['A', 'B', 'C'] as const)
+      .filter((k) => baseGrupMap.has(k))
+      .map((k) => {
+        const v = baseGrupMap.get(k)!;
+        return {
+          grup: v.label,
+          baseGroup: v.baseGroup,
+          headcount: v.nikSet.size,
+          avgAttendancePct: v.n > 0 ? Number((v.attSum / v.n).toFixed(2)) : 0,
+          alpa: v.alpa,
+          sakit: v.sakit,
+          izin: v.izin,
+          kk: v.kk,
+        };
+      }),
+    groupAttendanceSubgroups: Array.from(subGrupMap.values())
+      .map((v) => ({
+        grup: v.label,
+        baseGroup: v.baseGroup,
+        subGroup: v.subGroup,
         headcount: v.nikSet.size,
         avgAttendancePct: v.n > 0 ? Number((v.attSum / v.n).toFixed(2)) : 0,
         alpa: v.alpa,
@@ -882,8 +1067,36 @@ export function computeAnalyticsSnapshot(
         izin: v.izin,
         kk: v.kk,
       }))
-      .sort((a, b) => a.grup.localeCompare(b.grup)),
-    departmentAbsenteeism: Array.from(deptAbsMap.entries())
+      .sort((a, b) => a.baseGroup.localeCompare(b.baseGroup) || a.subGroup.localeCompare(b.subGroup)),
+    departmentAttendance: Array.from(deptAttMap.entries())
+      .map(([department, v]) => {
+        const attendancePct =
+          v.targetWorkDays > 0
+            ? Number(Math.min(100, (v.actualWorkDays / v.targetWorkDays) * 100).toFixed(2))
+            : v.count > 0
+              ? Number((v.attSum / v.count).toFixed(2))
+              : 0;
+        return {
+          department,
+          employeeCount: v.nikSet.size,
+          targetWorkDays: Number(v.targetWorkDays.toFixed(1)),
+          actualWorkDays: Number(v.actualWorkDays.toFixed(1)),
+          attendancePct,
+          shift1: v.shift1,
+          shift2: v.shift2,
+          shift3: v.shift3,
+          ct: v.ct,
+          sd: v.sd,
+          s: v.s,
+          i: v.i,
+          a: v.a,
+          kk: v.kk,
+          totalPotonganDays: v.totalPotonganDays,
+          totalAbsenceDays: v.ct + v.sd + v.s + v.i + v.a + v.kk,
+        };
+      })
+      .sort((a, b) => b.employeeCount - a.employeeCount || a.department.localeCompare(b.department)),
+    departmentAbsenteeism: Array.from(deptAttMap.entries())
       .map(([department, v]) => ({
         department,
         sd: v.sd,
@@ -893,9 +1106,14 @@ export function computeAnalyticsSnapshot(
         ct: v.ct,
         d: v.d,
         kk: v.kk,
-        attendancePct: v.count > 0 ? Number((v.attSum / v.count).toFixed(2)) : 0,
+        attendancePct:
+          v.targetWorkDays > 0
+            ? Number(Math.min(100, (v.actualWorkDays / v.targetWorkDays) * 100).toFixed(2))
+            : v.count > 0
+              ? Number((v.attSum / v.count).toFixed(2))
+              : 0,
       }))
-      .sort((a, b) => b.a - a.a),
+      .sort((a, b) => b.a - a.a || a.department.localeCompare(b.department)),
     safetyLogs,
     bradfordWatchlist,
     overtimeByDept: Array.from(otDeptMap.entries())
@@ -988,9 +1206,19 @@ export function computeAnalyticsSnapshot(
     })),
     filterOptions: {
       periods: sortedReports.map((r) => ({ key: r.periodKey, label: r.periodLabel })),
-      departments: Array.from(deptSet).sort(),
+      departments: [
+        ...(canonicalDepartments.size > 0
+          ? Array.from(canonicalDepartments).sort()
+          : Array.from(fallbackDeptSet).sort()),
+        ...(hasUnregisteredDept ? [UNREGISTERED_DB_LABEL] : []),
+      ],
       classifications: Array.from(classSet).sort(),
-      statuses: Array.from(statusSet).sort(),
+      statuses: [
+        ...(canonicalStatuses.size > 0
+          ? CANONICAL_STATUS_ORDER.filter((st) => canonicalStatuses.has(st))
+          : CANONICAL_STATUS_ORDER.filter((st) => fallbackStatusSet.has(st))),
+        ...(hasUnregisteredStatus ? [UNREGISTERED_DB_LABEL] : []),
+      ],
     },
     completenessAvg,
   };
